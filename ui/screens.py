@@ -119,15 +119,7 @@ def provider_renderables(provider: Provider) -> list[RenderableType]:
         subtitle="Paste questions/answers or PDF paths in top input, then Ctrl+Enter",
         border_style="green",
     )
-
-    flow = RichTable(title="Flow", header_style="bold white")
-    flow.add_column("Step")
-    flow.add_column("Details")
-    flow.add_row("1", "Paste LEK text payload in the top input box")
-    flow.add_row("2", "Optional: include dragged PDF file paths")
-    flow.add_row("3", "Press Ctrl+Enter to run")
-    flow.add_row("4", "Screen replaces with run summary and breakdown")
-    return [title, flow]
+    return [title]
 
 
 def processing_renderables(provider: Provider, pdf_count: int) -> list[RenderableType]:
@@ -279,4 +271,3 @@ def saved_detail_renderables(item: dict[str, str], rows: list[dict[str, str]]) -
 def mount_renderables(mount_fn: Any, renderables: list[RenderableType]) -> None:
     for renderable in renderables:
         mount_fn(renderable)
-
