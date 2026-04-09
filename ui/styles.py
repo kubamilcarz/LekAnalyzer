@@ -7,10 +7,18 @@ Screen {
 
 #input_shell {
     dock: bottom;
-    height: 8;
+    height: 9;
     border-top: solid #2b3646;
     background: #121a28;
     padding: 0 1 1 1;
+}
+
+#context_bar {
+    height: 1;
+    color: #e5e7eb;
+    background: #111827;
+    content-align: left middle;
+    padding: 0 1;
 }
 
 #status_bar {
@@ -53,7 +61,7 @@ Screen {
     color: #cbd5e1;
     padding: 0 1;
     overflow-y: auto;
-    offset: 0 -8;
+    offset: 0 -9;
     display: none;
 }
 

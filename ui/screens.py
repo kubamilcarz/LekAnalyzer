@@ -25,6 +25,18 @@ def _format_bytes(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024):.1f} MB"
 
 
+def _parse_probability(probability: str) -> int | None:
+    value = probability.strip()
+    if value.endswith("%"):
+        value = value[:-1]
+    if not value.isdigit():
+        return None
+    numeric = int(value)
+    if numeric < 0 or numeric > 100:
+        return None
+    return numeric
+
+
 def build_saved_command_map(
     saved: list[dict[str, str]], base_dir: Path
 ) -> dict[str, dict[str, str]]:
@@ -69,9 +81,11 @@ def home_renderables(saved: list[dict[str, str]]) -> list[RenderableType]:
     commands.add_column("Key", style="bold", width=10)
     commands.add_column("Command", min_width=20)
     commands.add_row("/saved", "see saved")
+    commands.add_row("/open-latest", "open latest saved detail")
     commands.add_row("/claude", "claude")
     commands.add_row("/gpt", "gpt")
     commands.add_row("/gemini", "gemini")
+    commands.add_row("/rerun", "rerun last provider payload")
     commands.add_row("/help", "help")
     commands.add_row("/exit", "exit")
 
@@ -107,8 +121,11 @@ def help_renderables() -> list[RenderableType]:
     guide.add_row("Ctrl+Enter", "Submit command or provider payload")
     guide.add_row("Ctrl+L", "Clear top input")
     guide.add_row("PageUp / PageDown", "Scroll content region")
+    guide.add_row("Up / Down", "Suggestions in command mode; input history at top/bottom")
     guide.add_row("Ctrl+D", "Exit app")
     guide.add_row("Command starts with /", "Command mode")
+    guide.add_row("/saved gpt | /saved today", "Filter saved list")
+    guide.add_row("/open-latest | /rerun", "Result flow quick actions")
     guide.add_row("Plain text", "Provider payload mode")
     return [title, guide]
 
@@ -157,6 +174,15 @@ def provider_result_renderables(
     summary.add_row("Generated", timestamp)
     result.append(summary)
 
+    quick_actions = RichTable(title="Quick Actions", header_style="bold green")
+    quick_actions.add_column("Command", style="bold green", width=14)
+    quick_actions.add_column("What it does")
+    quick_actions.add_row("/open-latest", "Open most recently saved result")
+    quick_actions.add_row("/saved", "Browse all saved results")
+    quick_actions.add_row("/rerun", "Re-run the last submitted payload")
+    quick_actions.add_row("/back", "Return to provider input")
+    result.append(quick_actions)
+
     if notices:
         note_text = Text("\n".join(f"- {notice}" for notice in notices), style="yellow")
         result.append(Panel(note_text, title="Notices", border_style="yellow"))
@@ -194,16 +220,41 @@ def provider_result_renderables(
     return result
 
 
-def saved_renderables(saved: list[dict[str, str]], base_dir: Path) -> list[RenderableType]:
+def saved_renderables(
+    saved: list[dict[str, str]], base_dir: Path, filter_query: str, total_count: int
+) -> list[RenderableType]:
+    subtitle = "Open details by typing the file command in top input"
+    if filter_query:
+        subtitle = f"Filter: {filter_query!r} | Open details via file command"
     title = Panel(
         Text("Saved Results", justify="center", style="bold blue"),
-        subtitle="Open details by typing the file command in top input",
+        subtitle=subtitle,
         border_style="blue",
     )
     result: list[RenderableType] = [title]
 
-    if not saved:
+    if total_count == 0:
+        ctas = RichTable(title="Next Steps", header_style="bold yellow")
+        ctas.add_column("Command", style="bold yellow", width=16)
+        ctas.add_column("Action")
+        ctas.add_row("/gpt", "Run first analysis with GPT")
+        ctas.add_row("/claude", "Run first analysis with Claude")
+        ctas.add_row("/gemini", "Run first analysis with Gemini")
+        ctas.add_row("/help", "See all input and command patterns")
         result.append(Panel("No saved CSV files yet.", border_style="yellow"))
+        result.append(ctas)
+        return result
+
+    if not saved:
+        ctas = RichTable(title="No Matches", header_style="bold yellow")
+        ctas.add_column("Command", style="bold yellow", width=16)
+        ctas.add_column("Action")
+        ctas.add_row("/saved", "Show all saved runs")
+        ctas.add_row("/saved today", "Filter to runs from today")
+        ctas.add_row("/saved gpt", "Filter to GPT runs")
+        ctas.add_row("/saved <keyword>", "Filter by filename/provider/date")
+        result.append(Panel(f"No saved files matched filter: {filter_query!r}", border_style="yellow"))
+        result.append(ctas)
         return result
 
     grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -256,6 +307,37 @@ def saved_detail_renderables(item: dict[str, str], rows: list[dict[str, str]]) -
     meta.add_row("Rows", item["row_count"])
     meta.add_row("Path", str(path))
 
+    preview = RichTable(title="Preview (First 3 Rows)", header_style="bold cyan")
+    preview.add_column("#", justify="right", style="dim")
+    preview.add_column("question", style="cyan")
+    preview.add_column("answer")
+    preview.add_column("probability", justify="right")
+    for idx, row in enumerate(rows[:3], start=1):
+        preview.add_row(
+            str(idx),
+            row.get("question", ""),
+            row.get("answer", ""),
+            row.get("probability", ""),
+        )
+    if not rows:
+        preview.add_row("-", "[yellow]No readable rows[/yellow]", "", "")
+
+    numeric_probabilities = [p for p in (_parse_probability(row.get("probability", "")) for row in rows) if p is not None]
+    high = sum(1 for p in numeric_probabilities if p >= 70)
+    medium = sum(1 for p in numeric_probabilities if 40 <= p <= 69)
+    low = sum(1 for p in numeric_probabilities if p <= 39)
+    unknown = len(rows) - len(numeric_probabilities)
+    average = f"{sum(numeric_probabilities) / len(numeric_probabilities):.1f}%" if numeric_probabilities else "n/a"
+
+    confidence = RichTable(title="Confidence Distribution", header_style="bold magenta")
+    confidence.add_column("Band")
+    confidence.add_column("Count", justify="right")
+    confidence.add_row("High (70-100%)", str(high))
+    confidence.add_row("Medium (40-69%)", str(medium))
+    confidence.add_row("Low (0-39%)", str(low))
+    confidence.add_row("Unparseable", str(unknown))
+    confidence.add_row("Average", average)
+
     details = RichTable(title="Breakdown", header_style="bold white")
     details.add_column("#", justify="right", style="dim")
     details.add_column("question", style="cyan")
@@ -270,7 +352,7 @@ def saved_detail_renderables(item: dict[str, str], rows: list[dict[str, str]]) -
         )
     if not rows:
         details.add_row("-", "[yellow]No readable rows[/yellow]", "", "")
-    return [title, meta, details]
+    return [title, meta, Columns([preview, confidence], expand=True, padding=(0, 3)), details]
 
 
 def mount_renderables(mount_fn: Any, renderables: list[RenderableType]) -> None:
