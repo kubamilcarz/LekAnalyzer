@@ -48,6 +48,26 @@ def preview_csv_rows(path: Path, limit: int = 3) -> list[dict[str, str]]:
     return rows
 
 
+def read_csv_rows(path: Path) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    try:
+        with path.open("r", newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                if not all(key in row and row[key] is not None for key in CSV_COLUMNS):
+                    return []
+                rows.append(
+                    {
+                        "question": row.get("question", "") or "",
+                        "answer": row.get("answer", "") or "",
+                        "probability": row.get("probability", "") or "",
+                    }
+                )
+    except (OSError, csv.Error):
+        return []
+    return rows
+
+
 def _count_rows(path: Path) -> int:
     try:
         with path.open("r", newline="", encoding="utf-8") as handle:

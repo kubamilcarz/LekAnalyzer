@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from services.mock_analyzer import Provider
-from storage.csv_store import list_saved_csvs, preview_csv_rows, save_rows
+from storage.csv_store import list_saved_csvs, preview_csv_rows, read_csv_rows, save_rows
 
 
 def test_save_rows_creates_csv_with_expected_columns(tmp_path: Path) -> None:
@@ -32,3 +32,12 @@ def test_preview_returns_empty_for_corrupted_csv(tmp_path: Path) -> None:
     bad = tmp_path / "bad.csv"
     bad.write_text('question,answer,probability\n"unterminated', encoding="utf-8")
     assert preview_csv_rows(path=bad) == []
+
+
+def test_read_csv_rows_returns_all_rows(tmp_path: Path) -> None:
+    rows = [
+        {"question": "Q1", "answer": "A1", "probability": "60%"},
+        {"question": "Q2", "answer": "A2", "probability": "40%"},
+    ]
+    path = save_rows(provider=Provider.GEMINI, rows=rows, base_dir=tmp_path)
+    assert read_csv_rows(path=path) == rows
