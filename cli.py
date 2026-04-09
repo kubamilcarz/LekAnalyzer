@@ -1,113 +1,35 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from rich import box
-from rich.columns import Columns
-from rich.panel import Panel
-from rich.table import Table as RichTable
-from rich.text import Text
-from rich.tree import Tree
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
-from textual.widgets import LoadingIndicator, Static, TextArea
+from textual.widget import Widget
+from textual.widgets import Static, TextArea
 
 from services.mock_analyzer import Provider, analyze_raw_text
 from services.provider_input import UploadedPDF, extract_text_and_pdf_paths, stage_pdf_uploads
 from storage.csv_store import list_saved_csvs, read_csv_rows, save_rows
-
-GLOBAL_COMMANDS = {
-    "/home",
-    "/saved",
-    "/claude",
-    "/gpt",
-    "/gemini",
-    "/help",
-    "/back",
-    "/exit",
-}
-
-PROVIDER_COMMANDS = {
-    "/claude": Provider.CLAUDE,
-    "/gpt": Provider.GPT,
-    "/gemini": Provider.GEMINI,
-}
-
-
-def _format_bytes(size_bytes: int) -> str:
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    if size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    return f"{size_bytes / (1024 * 1024):.1f} MB"
+from ui.commands import GLOBAL_COMMANDS, PROVIDER_COMMANDS
+from ui.screens import (
+    build_saved_command_map,
+    help_renderables,
+    home_renderables,
+    mount_renderables,
+    processing_renderables,
+    provider_renderables,
+    provider_result_renderables,
+    saved_detail_renderables,
+    saved_renderables,
+)
+from ui.styles import APP_CSS
 
 
 class LekAnalyzerApp(App[None]):
-    CSS = """
-    Screen {
-        layout: vertical;
-        background: #0b1220;
-        color: #e5e7eb;
-    }
-
-    #input_shell {
-        dock: bottom;
-        height: 7;
-        border-top: solid #2b3646;
-        background: #121a28;
-        padding: 1 1 1 1;
-    }
-
-    #input_row {
-        height: 5;
-    }
-
-    #prompt_marker {
-        width: 3;
-        content-align: center middle;
-        color: #a5b4cc;
-        background: #2d3644;
-        border-left: round #47566d;
-        border-top: round #47566d;
-        border-bottom: round #47566d;
-    }
-
-    #input_field {
-        height: 5;
-        border-right: round #47566d;
-        border-top: round #47566d;
-        border-bottom: round #47566d;
-        background: #2d3644;
-        color: #f8fafc;
-        padding: 0 1;
-    }
-
-    #suggestions {
-        dock: bottom;
-        height: 8;
-        border: round #3b4557;
-        background: #1a2230;
-        color: #cbd5e1;
-        padding: 0 1;
-        overflow-y: auto;
-        offset: 0 -7;
-        display: none;
-    }
-
-    #suggestions_body {
-        width: 100%;
-    }
-
-    #content {
-        height: 1fr;
-        overflow-y: auto;
-        padding: 1 2;
-    }
-    """
+    CSS = APP_CSS
 
     BINDINGS = [
         Binding("ctrl+enter", "submit", "Submit"),
@@ -348,6 +270,9 @@ class LekAnalyzerApp(App[None]):
             child.remove()
 
     def _mount(self, renderable) -> None:  # type: ignore[no-untyped-def]
+        if isinstance(renderable, Widget):
+            self._content().mount(renderable)
+            return
         self._content().mount(Static(renderable))
 
     def _show_home_screen(self) -> None:
@@ -357,53 +282,7 @@ class LekAnalyzerApp(App[None]):
         self._clear_content()
 
         saved = list_saved_csvs(base_dir=Path("outputs"))
-        latest = saved[0]["created_at"] if saved else "n/a"
-        per_provider: dict[str, int] = defaultdict(int)
-        for item in saved:
-            per_provider[item["provider"]] += 1
-
-        header = Panel(
-            Text("Welcome to LEK Analyzer", justify="center", style="bold cyan"),
-            subtitle="Research CLI for LEK Question Evaluation",
-            subtitle_align="center",
-            border_style="cyan",
-            box=box.ROUNDED,
-            padding=(1, 2),
-        )
-        self._mount(header)
-        self._mount("")
-
-        commands = RichTable(
-            title="Actions",
-            box=box.ROUNDED,
-            header_style="bold magenta",
-            pad_edge=True,
-        )
-        commands.add_column("Key", style="bold", width=10)
-        commands.add_column("Command", min_width=20)
-        commands.add_row("/saved", "see saved")
-        commands.add_row("/claude", "claude")
-        commands.add_row("/gpt", "gpt")
-        commands.add_row("/gemini", "gemini")
-        commands.add_row("/help", "help")
-        commands.add_row("/exit", "exit")
-
-        stats = RichTable(title="Workspace", show_header=False, box=box.SIMPLE)
-        stats.add_column("Metric", style="bold blue")
-        stats.add_column("Value")
-        stats.add_row("Total CSVs", str(len(saved)))
-        stats.add_row("Latest run", latest)
-        stats.add_row("Claude runs", str(per_provider["claude"]))
-        stats.add_row("GPT runs", str(per_provider["gpt"]))
-        stats.add_row("Gemini runs", str(per_provider["gemini"]))
-        workspace_panel = Panel(
-            stats,
-            title="Workspace",
-            border_style="blue",
-            box=box.ROUNDED,
-            padding=(0, 1),
-        )
-        self._mount(Columns([commands, workspace_panel], expand=True, padding=(0, 3)))
+        mount_renderables(self._mount, home_renderables(saved))
 
         self._set_hint("Type `/` for suggestions. Use arrows + Tab + Enter for quick command pick.")
         self._refresh_suggestions(self._input().text)
@@ -411,25 +290,7 @@ class LekAnalyzerApp(App[None]):
     def _show_help_screen(self) -> None:
         self.mode = "home"
         self._clear_content()
-
-        self._mount(
-            Panel(
-                Text("Help", justify="center", style="bold cyan"),
-                subtitle="Use top input only. Content below is scrollable.",
-                border_style="cyan",
-            )
-        )
-
-        guide = RichTable(title="Keybindings", header_style="bold white")
-        guide.add_column("Key")
-        guide.add_column("Action")
-        guide.add_row("Ctrl+Enter", "Submit command or provider payload")
-        guide.add_row("Ctrl+L", "Clear top input")
-        guide.add_row("PageUp / PageDown", "Scroll content region")
-        guide.add_row("Ctrl+D", "Exit app")
-        guide.add_row("Command starts with /", "Command mode")
-        guide.add_row("Plain text", "Provider payload mode")
-        self._mount(guide)
+        mount_renderables(self._mount, help_renderables())
 
         self._set_hint("Commands: /home /saved /claude /gpt /gemini /exit")
         self._refresh_suggestions(self._input().text)
@@ -439,23 +300,7 @@ class LekAnalyzerApp(App[None]):
         self.active_provider = provider
         self.saved_commands = {}
         self._clear_content()
-
-        self._mount(
-            Panel(
-                Text(f"{provider.value.upper()} Provider", justify="center", style="bold green"),
-                subtitle="Paste questions/answers or PDF paths in top input, then Ctrl+Enter",
-                border_style="green",
-            )
-        )
-
-        flow = RichTable(title="Flow", header_style="bold white")
-        flow.add_column("Step")
-        flow.add_column("Details")
-        flow.add_row("1", "Paste LEK text payload in the top input box")
-        flow.add_row("2", "Optional: include dragged PDF file paths")
-        flow.add_row("3", "Press Ctrl+Enter to run")
-        flow.add_row("4", "Screen replaces with run summary and breakdown")
-        self._mount(flow)
+        mount_renderables(self._mount, provider_renderables(provider))
 
         self._set_hint("Provider mode active. Commands: /back /saved /home")
         self._refresh_suggestions(self._input().text)
@@ -463,18 +308,7 @@ class LekAnalyzerApp(App[None]):
     def _show_processing_screen(self, provider: Provider, pdf_count: int) -> None:
         self.mode = "provider"
         self._clear_content()
-
-        label = f"Processing {provider.value} run"
-        if pdf_count:
-            label += f" with {pdf_count} PDF upload(s)"
-        self._mount(
-            Panel(
-                Text(label, justify="center", style="bold cyan"),
-                subtitle="Please wait...",
-                border_style="cyan",
-            )
-        )
-        self._content().mount(LoadingIndicator())
+        mount_renderables(self._mount, processing_renderables(provider=provider, pdf_count=pdf_count))
         self._set_hint("Running...")
 
     def _show_provider_result(
@@ -489,69 +323,20 @@ class LekAnalyzerApp(App[None]):
         self.mode = "provider_result"
         self.active_provider = provider
         self._clear_content()
-
-        summary = RichTable(title=f"{provider.value.upper()} Summary", show_header=False)
-        summary.add_column("Key", style="bold cyan")
-        summary.add_column("Value")
-        summary.add_row("Provider", provider.value)
-        summary.add_row("Rows", str(len(rows)))
-        summary.add_row("PDF Uploads", f"{len(uploads)}/{requested_uploads}")
-        summary.add_row("CSV", str(csv_path))
-        summary.add_row("Generated", timestamp)
-        self._mount(summary)
-
-        if uploads:
-            table = RichTable(title="Uploaded PDFs", header_style="bold magenta")
-            table.add_column("#", justify="right")
-            table.add_column("original")
-            table.add_column("uploaded_as")
-            table.add_column("size", justify="right")
-            for idx, upload in enumerate(uploads, start=1):
-                table.add_row(
-                    str(idx),
-                    str(upload.original_path),
-                    str(upload.staged_path),
-                    _format_bytes(upload.size_bytes),
-                )
-            self._mount(table)
-
-        breakdown = RichTable(title="Question/Answer Breakdown", header_style="bold white")
-        breakdown.add_column("#", justify="right", style="dim")
-        breakdown.add_column("question", style="cyan")
-        breakdown.add_column("answer")
-        breakdown.add_column("probability", justify="right")
-        for idx, row in enumerate(rows, start=1):
-            breakdown.add_row(
-                str(idx),
-                row.get("question", ""),
-                row.get("answer", ""),
-                row.get("probability", ""),
-            )
-        if not rows:
-            breakdown.add_row("-", "[yellow]No parsable question rows[/yellow]", "", "")
-        self._mount(breakdown)
+        mount_renderables(
+            self._mount,
+            provider_result_renderables(
+                provider=provider,
+                rows=rows,
+                uploads=uploads,
+                csv_path=csv_path,
+                timestamp=timestamp,
+                requested_uploads=requested_uploads,
+            ),
+        )
 
         self._set_hint("You can submit another payload or use /home /saved /back.")
         self._refresh_suggestions(self._input().text)
-
-    def _build_saved_command_map(
-        self, saved: list[dict[str, str]], base_dir: Path
-    ) -> dict[str, dict[str, str]]:
-        commands: dict[str, dict[str, str]] = {}
-        filename_counts: dict[str, int] = defaultdict(int)
-        for item in saved:
-            filename_counts[Path(item["path"]).name] += 1
-
-        for item in saved:
-            path = Path(item["path"])
-            try:
-                rel = path.relative_to(base_dir).as_posix()
-            except ValueError:
-                rel = path.name
-            commands[f"/{rel}".lower()] = item
-            if filename_counts[path.name] == 1:
-                commands[f"/{path.name}".lower()] = item
-        return commands
 
     def _show_saved_screen(self) -> None:
         self.mode = "saved"
@@ -559,52 +344,12 @@ class LekAnalyzerApp(App[None]):
 
         base_dir = Path("outputs")
         saved = list_saved_csvs(base_dir=base_dir)
-        self.saved_commands = self._build_saved_command_map(saved=saved, base_dir=base_dir)
-
-        self._mount(
-            Panel(
-                Text("Saved Results", justify="center", style="bold blue"),
-                subtitle="Open details by typing the file command in top input",
-                border_style="blue",
-            )
-        )
+        self.saved_commands = build_saved_command_map(saved=saved, base_dir=base_dir)
+        mount_renderables(self._mount, saved_renderables(saved=saved, base_dir=base_dir))
 
         if not saved:
-            self._mount(Panel("No saved CSV files yet.", border_style="yellow"))
             self._set_hint("Run /claude /gpt /gemini first.")
             return
-
-        grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
-        for item in saved:
-            grouped[item["provider"]].append(item)
-
-        tree = Tree("outputs/")
-        for provider, items in sorted(grouped.items()):
-            branch = tree.add(f"{provider} ({len(items)})")
-            for item in items:
-                branch.add(Path(item["path"]).name)
-        self._mount(tree)
-
-        listing = RichTable(title="Openable Files", header_style="bold cyan")
-        listing.add_column("command", style="bold cyan")
-        listing.add_column("provider")
-        listing.add_column("created_at")
-        listing.add_column("rows", justify="right")
-        listing.add_column("file")
-        for item in saved:
-            path = Path(item["path"])
-            try:
-                rel = path.relative_to(base_dir).as_posix()
-            except ValueError:
-                rel = path.name
-            listing.add_row(
-                f"/{rel}",
-                item["provider"],
-                item["created_at"],
-                item["row_count"],
-                path.name,
-            )
-        self._mount(listing)
 
         self._set_hint("Saved mode: type /<provider>/<file.csv> or /back.")
         self._refresh_suggestions(self._input().text)
@@ -615,38 +360,7 @@ class LekAnalyzerApp(App[None]):
 
         path = Path(item["path"])
         rows = read_csv_rows(path=path)
-        self._mount(
-            Panel(
-                Text(path.name, justify="center", style="bold green"),
-                subtitle="Detailed question/answer breakdown",
-                border_style="green",
-            )
-        )
-
-        meta = RichTable(title="Metadata", show_header=False)
-        meta.add_column("Key", style="bold green")
-        meta.add_column("Value")
-        meta.add_row("Provider", item["provider"])
-        meta.add_row("Created", item["created_at"])
-        meta.add_row("Rows", item["row_count"])
-        meta.add_row("Path", str(path))
-        self._mount(meta)
-
-        details = RichTable(title="Breakdown", header_style="bold white")
-        details.add_column("#", justify="right", style="dim")
-        details.add_column("question", style="cyan")
-        details.add_column("answer")
-        details.add_column("probability", justify="right")
-        for idx, row in enumerate(rows, start=1):
-            details.add_row(
-                str(idx),
-                row.get("question", ""),
-                row.get("answer", ""),
-                row.get("probability", ""),
-            )
-        if not rows:
-            details.add_row("-", "[yellow]No readable rows[/yellow]", "", "")
-        self._mount(details)
+        mount_renderables(self._mount, saved_detail_renderables(item=item, rows=rows))
 
         self._set_hint("Use /saved for another file or /back.")
         self._refresh_suggestions(self._input().text)
