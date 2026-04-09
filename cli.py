@@ -11,7 +11,12 @@ from textual.widget import Widget
 from textual.widgets import Static, TextArea
 
 from services.mock_analyzer import Provider, analyze_raw_text
-from services.provider_input import UploadedPDF, extract_text_and_pdf_paths, stage_pdf_uploads
+from services.provider_input import (
+    UploadFailure,
+    UploadedPDF,
+    extract_text_and_pdf_paths,
+    stage_pdf_uploads,
+)
 from storage.csv_store import list_saved_csvs, read_csv_rows, save_rows
 from ui.commands import GLOBAL_COMMANDS, PROVIDER_COMMANDS
 from ui.screens import (
@@ -47,12 +52,14 @@ class LekAnalyzerApp(App[None]):
         self.saved_commands: dict[str, dict[str, str]] = {}
         self.filtered_suggestions: list[str] = []
         self.selected_suggestion = 0
+        self.last_hint = ""
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="content")
         with VerticalScroll(id="suggestions"):
             yield Static("", id="suggestions_body")
         with Container(id="input_shell"):
+            yield Static("", id="status_bar")
             with Horizontal(id="input_row"):
                 yield Static(">", id="prompt_marker")
                 yield TextArea("", id="input_field")
@@ -167,8 +174,10 @@ class LekAnalyzerApp(App[None]):
             return True
 
         if self.mode in {"provider", "provider_result"}:
-            text_only, pdfs = extract_text_and_pdf_paths(raw_text=line, cwd=Path.cwd())
-            if pdfs and not text_only:
+            extraction = extract_text_and_pdf_paths(raw_text=line, cwd=Path.cwd())
+            if (
+                extraction.pdf_paths or extraction.invalid_pdf_references
+            ) and not extraction.text_payload:
                 return False
         return True
 
@@ -206,7 +215,7 @@ class LekAnalyzerApp(App[None]):
             return
 
         if command == "/back":
-            self._show_home_screen()
+            self._handle_back_command()
             return
 
         if command in self.saved_commands:
@@ -215,23 +224,87 @@ class LekAnalyzerApp(App[None]):
 
         self._set_hint(f"Unknown command: {command}")
 
+    def _handle_back_command(self) -> None:
+        if self.mode == "saved_detail":
+            self._show_saved_screen()
+            return
+
+        if self.mode == "saved":
+            self._show_home_screen()
+            return
+
+        if self.mode == "provider_result" and self.active_provider is not None:
+            self._show_provider_screen(self.active_provider)
+            return
+
+        if self.mode in {"provider", "help"}:
+            self._show_home_screen()
+            return
+
+        self._show_home_screen()
+
     async def _handle_provider_payload(self, raw_value: str) -> None:
         provider = self.active_provider
         if provider is None:
             self._set_hint("Select provider first: /claude, /gpt, /gemini.")
             return
 
-        text_payload, pdf_paths = extract_text_and_pdf_paths(raw_text=raw_value, cwd=Path.cwd())
-        if not text_payload and not pdf_paths:
+        extraction = extract_text_and_pdf_paths(raw_text=raw_value, cwd=Path.cwd())
+        text_payload = extraction.text_payload
+        pdf_paths = extraction.pdf_paths
+        invalid_pdf_references = extraction.invalid_pdf_references
+
+        if not text_payload and not pdf_paths and not invalid_pdf_references:
             self._set_hint("Payload is empty. Paste text or PDF file path(s).")
+            return
+
+        if invalid_pdf_references and not text_payload and not pdf_paths:
+            self._set_hint(
+                f"Invalid PDF reference(s): {', '.join(invalid_pdf_references[:2])}"
+            )
             return
 
         self._show_processing_screen(provider=provider, pdf_count=len(pdf_paths))
         await asyncio.sleep(0.05)
 
         uploads: list[UploadedPDF] = []
+        upload_failures: list[UploadFailure] = []
         if pdf_paths:
-            uploads = stage_pdf_uploads(pdf_paths=pdf_paths, provider=provider, base_dir=Path("uploads"))
+            uploads, upload_failures = stage_pdf_uploads(
+                pdf_paths=pdf_paths, provider=provider, base_dir=Path("uploads")
+            )
+
+        notices: list[str] = []
+        if invalid_pdf_references:
+            notices.append(
+                f"Ignored invalid PDF reference(s): {', '.join(invalid_pdf_references)}"
+            )
+        if upload_failures:
+            notices.append(
+                "Failed to stage PDF(s): "
+                + ", ".join(failure.original_path.name for failure in upload_failures)
+            )
+
+        if not text_payload and uploads:
+            notices.append(
+                "PDF handling: staged for provider-side analysis; this mock app does not parse PDF text locally. Using filename placeholders for mock scoring."
+            )
+            placeholder_lines: list[str] = []
+            for upload in uploads:
+                placeholder_lines.extend(
+                    [
+                        f"PDF file: {upload.original_path.name}",
+                        "staged for provider-side analysis",
+                    ]
+                )
+            text_payload = "\n".join(placeholder_lines)
+
+        if not text_payload:
+            self._show_provider_screen(provider)
+            self._set_hint(
+                "No analyzable content. Add text payload or provide at least one valid PDF."
+            )
+            return
 
         rows = analyze_raw_text(raw_text=text_payload, provider=provider)
         csv_path = save_rows(provider=provider, rows=rows, base_dir=Path("outputs"))
@@ -244,6 +317,7 @@ class LekAnalyzerApp(App[None]):
             csv_path=csv_path,
             timestamp=timestamp,
             requested_uploads=len(pdf_paths),
+            notices=notices,
         )
 
     def _input(self) -> TextArea:
@@ -259,7 +333,8 @@ class LekAnalyzerApp(App[None]):
         return self.query_one("#suggestions_body", Static)
 
     def _set_hint(self, message: str) -> None:
-        _ = message
+        self.last_hint = message
+        self.query_one("#status_bar", Static).update(message)
 
     def _show_suggestions_dropdown(self, show: bool) -> None:
         self._suggestions().styles.display = "block" if show else "none"
@@ -288,7 +363,7 @@ class LekAnalyzerApp(App[None]):
         self._refresh_suggestions(self._input().text)
 
     def _show_help_screen(self) -> None:
-        self.mode = "home"
+        self.mode = "help"
         self._clear_content()
         mount_renderables(self._mount, help_renderables())
 
@@ -319,6 +394,7 @@ class LekAnalyzerApp(App[None]):
         csv_path: Path,
         timestamp: str,
         requested_uploads: int,
+        notices: list[str],
     ) -> None:
         self.mode = "provider_result"
         self.active_provider = provider
@@ -332,6 +408,7 @@ class LekAnalyzerApp(App[None]):
                 csv_path=csv_path,
                 timestamp=timestamp,
                 requested_uploads=requested_uploads,
+                notices=notices,
             ),
         )
 

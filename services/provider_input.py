@@ -17,6 +17,19 @@ class UploadedPDF:
     size_bytes: int
 
 
+@dataclass(frozen=True)
+class UploadFailure:
+    original_path: Path
+    reason: str
+
+
+@dataclass(frozen=True)
+class PDFExtractionResult:
+    text_payload: str
+    pdf_paths: list[Path]
+    invalid_pdf_references: list[str]
+
+
 def _path_from_file_uri(value: str) -> Path | None:
     parsed = urlparse(value)
     if parsed.scheme != "file":
@@ -56,14 +69,38 @@ def _candidate_pdf_path(line: str, cwd: Path) -> Path | None:
     return None
 
 
-def extract_text_and_pdf_paths(raw_text: str, cwd: Path) -> tuple[str, list[Path]]:
+def _looks_like_pdf_reference(line: str) -> bool:
+    value = line.strip()
+    if not value:
+        return False
+
+    normalized = value.strip("\"'")
+    try:
+        tokens = shlex.split(value)
+        if len(tokens) == 1:
+            normalized = tokens[0]
+    except ValueError:
+        pass
+
+    lowered = normalized.lower()
+    if lowered.startswith("file://"):
+        parsed = urlparse(normalized)
+        return unquote(parsed.path or "").lower().endswith(".pdf")
+    return lowered.endswith(".pdf")
+
+
+def extract_text_and_pdf_paths(raw_text: str, cwd: Path) -> PDFExtractionResult:
     text_lines: list[str] = []
     pdf_paths: list[Path] = []
+    invalid_pdf_references: list[str] = []
     seen: set[str] = set()
 
     for line in raw_text.splitlines():
         maybe_pdf = _candidate_pdf_path(line=line, cwd=cwd)
         if maybe_pdf is None:
+            if _looks_like_pdf_reference(line):
+                invalid_pdf_references.append(line.strip())
+                continue
             if line.strip():
                 text_lines.append(line)
             continue
@@ -73,14 +110,21 @@ def extract_text_and_pdf_paths(raw_text: str, cwd: Path) -> tuple[str, list[Path
             seen.add(marker)
             pdf_paths.append(maybe_pdf)
 
-    return "\n".join(text_lines).strip(), pdf_paths
+    return PDFExtractionResult(
+        text_payload="\n".join(text_lines).strip(),
+        pdf_paths=pdf_paths,
+        invalid_pdf_references=invalid_pdf_references,
+    )
 
 
-def stage_pdf_uploads(pdf_paths: list[Path], provider: Provider, base_dir: Path) -> list[UploadedPDF]:
+def stage_pdf_uploads(
+    pdf_paths: list[Path], provider: Provider, base_dir: Path
+) -> tuple[list[UploadedPDF], list[UploadFailure]]:
     output_dir = base_dir / provider.value
     output_dir.mkdir(parents=True, exist_ok=True)
 
     uploaded: list[UploadedPDF] = []
+    failures: list[UploadFailure] = []
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     for idx, path in enumerate(pdf_paths, start=1):
         safe_name = path.name.replace("/", "_")
@@ -91,7 +135,8 @@ def stage_pdf_uploads(pdf_paths: list[Path], provider: Provider, base_dir: Path)
             counter += 1
         try:
             shutil.copy2(path, staged)
-        except OSError:
+        except OSError as exc:
+            failures.append(UploadFailure(original_path=path, reason=str(exc)))
             continue
         uploaded.append(
             UploadedPDF(
@@ -100,4 +145,4 @@ def stage_pdf_uploads(pdf_paths: list[Path], provider: Provider, base_dir: Path)
                 size_bytes=staged.stat().st_size,
             )
         )
-    return uploaded
+    return uploaded, failures

@@ -143,6 +143,7 @@ def provider_result_renderables(
     csv_path: Path,
     timestamp: str,
     requested_uploads: int,
+    notices: list[str],
 ) -> list[RenderableType]:
     result: list[RenderableType] = []
 
@@ -155,6 +156,10 @@ def provider_result_renderables(
     summary.add_row("CSV", str(csv_path))
     summary.add_row("Generated", timestamp)
     result.append(summary)
+
+    if notices:
+        note_text = Text("\n".join(f"- {notice}" for notice in notices), style="yellow")
+        result.append(Panel(note_text, title="Notices", border_style="yellow"))
 
     if uploads:
         table = RichTable(title="Uploaded PDFs", header_style="bold magenta")
