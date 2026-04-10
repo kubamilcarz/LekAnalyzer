@@ -1,33 +1,19 @@
 from __future__ import annotations
 
-import asyncio
-from pathlib import Path
-
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
-from textual.widget import Widget
 from textual.widgets import Static, TextArea
 
-from application import AnalysisRunError, AnalysisRunSuccess, LekAnalyzerUseCases, SystemClock
+from application import LekAnalyzerUseCases, SystemClock
 from domain import Provider, SavedRun
 from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter, MockAnalyzerAdapter
-from presentation.textual.commands import GLOBAL_COMMANDS, PROVIDER_COMMANDS
-from presentation.textual.screens import (
-    build_saved_command_map,
-    help_renderables,
-    home_renderables,
-    mount_renderables,
-    processing_renderables,
-    provider_renderables,
-    provider_result_renderables,
-    saved_detail_renderables,
-    saved_renderables,
-)
+from presentation.textual.mixins import CommandMixin, ViewMixin
+from presentation.textual.state import AppState
 from presentation.textual.styles import APP_CSS
 
 
-class LekAnalyzerApp(App[None]):
+class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
     CSS = APP_CSS
 
     BINDINGS = [
@@ -41,20 +27,7 @@ class LekAnalyzerApp(App[None]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.mode = "home"
-        self.active_provider: Provider | None = None
-        self.active_saved_filename: str | None = None
-        self.saved_filter_query = ""
-        self.saved_commands: dict[str, SavedRun] = {}
-        self.filtered_suggestions: list[str] = []
-        self.selected_suggestion = 0
-        self.command_history: list[str] = []
-        self.history_index: int | None = None
-        self.history_draft = ""
-        self.last_payload_provider: Provider | None = None
-        self.last_payload_raw = ""
-        self.last_context = ""
-        self.last_hint = ""
+        self._state = AppState()
 
         payload_adapter = LocalProviderInputAdapter()
         self.use_cases = LekAnalyzerUseCases(
@@ -64,6 +37,118 @@ class LekAnalyzerApp(App[None]):
             repository=CsvSavedRunsRepository(),
             clock=SystemClock(),
         )
+
+    @property
+    def mode(self) -> str:
+        return self._state.mode
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        self._state.mode = value
+
+    @property
+    def active_provider(self) -> Provider | None:
+        return self._state.active_provider
+
+    @active_provider.setter
+    def active_provider(self, value: Provider | None) -> None:
+        self._state.active_provider = value
+
+    @property
+    def active_saved_filename(self) -> str | None:
+        return self._state.active_saved_filename
+
+    @active_saved_filename.setter
+    def active_saved_filename(self, value: str | None) -> None:
+        self._state.active_saved_filename = value
+
+    @property
+    def saved_filter_query(self) -> str:
+        return self._state.saved_filter_query
+
+    @saved_filter_query.setter
+    def saved_filter_query(self, value: str) -> None:
+        self._state.saved_filter_query = value
+
+    @property
+    def saved_commands(self) -> dict[str, SavedRun]:
+        return self._state.saved_commands
+
+    @saved_commands.setter
+    def saved_commands(self, value: dict[str, SavedRun]) -> None:
+        self._state.saved_commands = value
+
+    @property
+    def filtered_suggestions(self) -> list[str]:
+        return self._state.filtered_suggestions
+
+    @filtered_suggestions.setter
+    def filtered_suggestions(self, value: list[str]) -> None:
+        self._state.filtered_suggestions = value
+
+    @property
+    def selected_suggestion(self) -> int:
+        return self._state.selected_suggestion
+
+    @selected_suggestion.setter
+    def selected_suggestion(self, value: int) -> None:
+        self._state.selected_suggestion = value
+
+    @property
+    def command_history(self) -> list[str]:
+        return self._state.command_history
+
+    @command_history.setter
+    def command_history(self, value: list[str]) -> None:
+        self._state.command_history = value
+
+    @property
+    def history_index(self) -> int | None:
+        return self._state.history_index
+
+    @history_index.setter
+    def history_index(self, value: int | None) -> None:
+        self._state.history_index = value
+
+    @property
+    def history_draft(self) -> str:
+        return self._state.history_draft
+
+    @history_draft.setter
+    def history_draft(self, value: str) -> None:
+        self._state.history_draft = value
+
+    @property
+    def last_payload_provider(self) -> Provider | None:
+        return self._state.last_payload_provider
+
+    @last_payload_provider.setter
+    def last_payload_provider(self, value: Provider | None) -> None:
+        self._state.last_payload_provider = value
+
+    @property
+    def last_payload_raw(self) -> str:
+        return self._state.last_payload_raw
+
+    @last_payload_raw.setter
+    def last_payload_raw(self, value: str) -> None:
+        self._state.last_payload_raw = value
+
+    @property
+    def last_context(self) -> str:
+        return self._state.last_context
+
+    @last_context.setter
+    def last_context(self, value: str) -> None:
+        self._state.last_context = value
+
+    @property
+    def last_hint(self) -> str:
+        return self._state.last_hint
+
+    @last_hint.setter
+    def last_hint(self, value: str) -> None:
+        self._state.last_hint = value
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="content")
@@ -180,507 +265,6 @@ class LekAnalyzerApp(App[None]):
 
     def action_submit(self) -> None:
         self.run_worker(self._submit(), exclusive=True, thread=False)
-
-    async def _submit(self) -> None:
-        value = self._input().text.strip()
-        if not value:
-            self._set_hint("Type command (/home /saved /gpt ...) or paste provider payload.")
-            return
-
-        self._append_history(value)
-        self._input().text = ""
-        self.history_index = None
-        self.history_draft = ""
-        self._refresh_suggestions("")
-        if self._is_command(value):
-            command = self._resolve_command(value)
-            await self._execute_command(command)
-        else:
-            await self._handle_provider_payload(value)
-
-    def _is_command(self, raw_value: str) -> bool:
-        if "\n" in raw_value:
-            return False
-
-        line = raw_value.strip()
-        if not line.startswith("/"):
-            return False
-
-        line_lower = line.lower()
-        if line_lower in GLOBAL_COMMANDS or line_lower in self.saved_commands:
-            return True
-
-        if self.mode in {"provider", "provider_result"}:
-            extraction = self.use_cases.extract_payload(raw_text=line, cwd=Path.cwd())
-            if (
-                extraction.pdf_paths or extraction.invalid_pdf_references
-            ) and not extraction.text_payload:
-                return False
-        return True
-
-    def _in_command_mode(self) -> bool:
-        value = self._input().text.strip()
-        return bool(value) and "\n" not in value and value.startswith("/")
-
-    def _resolve_command(self, raw_value: str) -> str:
-        return raw_value.splitlines()[0].strip().lower()
-
-    def _split_command(self, command: str) -> tuple[str, str]:
-        parts = command.split(maxsplit=1)
-        if len(parts) == 1:
-            return parts[0], ""
-        return parts[0], parts[1].strip()
-
-    async def _execute_command(self, command: str) -> None:
-        if command in self.saved_commands:
-            self._show_saved_detail(self.saved_commands[command])
-            return
-
-        base_command, command_args = self._split_command(command)
-
-        if base_command in PROVIDER_COMMANDS:
-            if command_args:
-                self._set_hint(f"Command does not accept arguments: {base_command}")
-                return
-            self._show_provider_screen(PROVIDER_COMMANDS[base_command])
-            return
-
-        if base_command == "/home":
-            if command_args:
-                self._set_hint("Usage: /home")
-                return
-            self._show_home_screen()
-            return
-
-        if base_command == "/saved":
-            self._show_saved_screen(filter_query=command_args)
-            return
-
-        if base_command == "/open-latest":
-            if command_args:
-                self._set_hint("Usage: /open-latest")
-                return
-            self._open_latest_saved()
-            return
-
-        if base_command == "/rerun":
-            if command_args:
-                self._set_hint("Usage: /rerun")
-                return
-            await self._rerun_last_payload()
-            return
-
-        if base_command == "/help":
-            if command_args:
-                self._set_hint("Usage: /help")
-                return
-            self._show_help_screen()
-            return
-
-        if base_command in {"/exit", "/quit"}:
-            self.exit()
-            return
-
-        if base_command == "/back":
-            if command_args:
-                self._set_hint("Usage: /back")
-                return
-            self._handle_back_command()
-            return
-
-        self._set_hint(f"Unknown command: {command}")
-
-    def _open_latest_saved(self) -> None:
-        base_dir = Path("outputs")
-        latest = self.use_cases.open_latest_saved(base_dir=base_dir)
-        if latest is None:
-            self._show_saved_screen()
-            self._set_hint("No saved runs yet. Start with /gpt, /claude, or /gemini.")
-            return
-
-        saved = self.use_cases.list_saved_runs(base_dir=base_dir)
-        self.saved_filter_query = ""
-        self.saved_commands = build_saved_command_map(saved=saved, base_dir=base_dir)
-        self._show_saved_detail(latest)
-
-    async def _rerun_last_payload(self) -> None:
-        if self.last_payload_provider is None or not self.last_payload_raw:
-            self._set_hint("Nothing to rerun yet. Submit provider payload first.")
-            return
-
-        if (
-            self.active_provider != self.last_payload_provider
-            or self.mode not in {"provider", "provider_result"}
-        ):
-            self._show_provider_screen(self.last_payload_provider)
-
-        self._set_hint(f"Rerunning last payload with {self.last_payload_provider.value}...")
-        await self._handle_provider_payload(
-            raw_value=self.last_payload_raw, remember_for_rerun=False
-        )
-
-    def _handle_back_command(self) -> None:
-        if self.mode == "saved_detail":
-            self._show_saved_screen(filter_query=self.saved_filter_query)
-            return
-
-        if self.mode == "saved":
-            self._show_home_screen()
-            return
-
-        if self.mode == "provider_result" and self.active_provider is not None:
-            self._show_provider_screen(self.active_provider)
-            return
-
-        if self.mode in {"provider", "help"}:
-            self._show_home_screen()
-            return
-
-        self._show_home_screen()
-
-    async def _handle_provider_payload(
-        self, raw_value: str, remember_for_rerun: bool = True
-    ) -> None:
-        provider = self.active_provider
-        if provider is None:
-            self._set_hint("Select provider first: /claude, /gpt, /gemini.")
-            return
-
-        extraction = self.use_cases.extract_payload(raw_text=raw_value, cwd=Path.cwd())
-        validation_error = self.use_cases.validate_payload_extraction(extraction)
-        if validation_error is not None:
-            self._set_hint(validation_error)
-            return
-
-        if remember_for_rerun:
-            self.last_payload_provider = provider
-            self.last_payload_raw = raw_value
-
-        self._show_processing_screen(provider=provider, pdf_count=len(extraction.pdf_paths))
-        await asyncio.sleep(0.05)
-
-        outcome = self.use_cases.run_provider_payload(
-            provider=provider,
-            extraction=extraction,
-            uploads_dir=Path("uploads"),
-            outputs_dir=Path("outputs"),
-        )
-        if isinstance(outcome, AnalysisRunError):
-            self._show_provider_screen(provider)
-            self._set_hint(outcome.message)
-            return
-
-        assert isinstance(outcome, AnalysisRunSuccess)
-        self._show_provider_result(
-            provider=provider,
-            rows=outcome.rows,
-            uploads=outcome.uploads,
-            csv_path=outcome.csv_path,
-            timestamp=outcome.timestamp,
-            requested_uploads=outcome.requested_uploads,
-            notices=outcome.notices,
-        )
-
-    def _input(self) -> TextArea:
-        return self.query_one("#input_field", TextArea)
-
-    def _content(self) -> VerticalScroll:
-        return self.query_one("#content", VerticalScroll)
-
-    def _suggestions(self) -> VerticalScroll:
-        return self.query_one("#suggestions", VerticalScroll)
-
-    def _suggestions_body(self) -> Static:
-        return self.query_one("#suggestions_body", Static)
-
-    def _context_bar(self) -> Static:
-        return self.query_one("#context_bar", Static)
-
-    def _set_hint(self, message: str) -> None:
-        self.last_hint = message
-        self.query_one("#status_bar", Static).update(message)
-
-    def _update_context(self) -> None:
-        provider_part = (
-            f"provider={self.active_provider.value}"
-            if self.active_provider is not None
-            else "provider=none"
-        )
-        if self.mode == "home":
-            text = "Mode: home"
-        elif self.mode == "help":
-            text = "Mode: help"
-        elif self.mode == "saved":
-            if self.saved_filter_query:
-                text = f"Mode: saved list | filter={self.saved_filter_query}"
-            else:
-                text = "Mode: saved list"
-        elif self.mode == "saved_detail":
-            file_part = self.active_saved_filename or "n/a"
-            text = f"Mode: saved detail | file={file_part}"
-        elif self.mode == "provider":
-            text = f"Mode: provider input | {provider_part}"
-        elif self.mode == "provider_result":
-            text = f"Mode: provider result | {provider_part}"
-        else:
-            text = f"Mode: {self.mode} | {provider_part}"
-        self.last_context = text
-        self._context_bar().update(text)
-
-    def _append_history(self, value: str) -> None:
-        if not value:
-            return
-        if self.command_history and self.command_history[-1] == value:
-            return
-        self.command_history.append(value)
-
-    def _replace_input(self, value: str) -> None:
-        input_widget = self._input()
-        input_widget.text = value
-        lines = value.split("\n")
-        input_widget.move_cursor((len(lines) - 1, len(lines[-1])))
-        self._refresh_suggestions(value)
-
-    def _navigate_history(self, previous: bool) -> None:
-        if not self.command_history:
-            return
-
-        if self.history_index is None:
-            if not previous:
-                return
-            self.history_draft = self._input().text
-            self.history_index = len(self.command_history) - 1
-        elif previous:
-            self.history_index = max(0, self.history_index - 1)
-        else:
-            next_index = self.history_index + 1
-            if next_index >= len(self.command_history):
-                self.history_index = None
-                self._replace_input(self.history_draft)
-                return
-            self.history_index = next_index
-
-        self._replace_input(self.command_history[self.history_index])
-
-    def _should_use_history_prev(self) -> bool:
-        if not self.command_history:
-            return False
-        cursor_row, _ = self._input().cursor_location
-        return cursor_row == 0
-
-    def _should_use_history_next(self) -> bool:
-        if self.history_index is None:
-            return False
-        input_widget = self._input()
-        cursor_row, _ = input_widget.cursor_location
-        last_row = len(input_widget.text.split("\n")) - 1
-        return cursor_row == last_row
-
-    def _show_suggestions_dropdown(self, show: bool) -> None:
-        self._suggestions().styles.display = "block" if show else "none"
-
-    def _clear_content(self) -> None:
-        content = self._content()
-        for child in list(content.children):
-            child.remove()
-
-    def _mount(self, renderable) -> None:  # type: ignore[no-untyped-def]
-        if isinstance(renderable, Widget):
-            self._content().mount(renderable)
-            return
-        self._content().mount(Static(renderable))
-
-    def _show_home_screen(self) -> None:
-        self.mode = "home"
-        self.active_provider = None
-        self.active_saved_filename = None
-        self.saved_filter_query = ""
-        self.saved_commands = {}
-        self._clear_content()
-        self._update_context()
-
-        saved = self.use_cases.list_saved_runs(base_dir=Path("outputs"))
-        mount_renderables(self._mount, home_renderables(saved))
-
-        self._set_hint(
-            "Type `/` for suggestions. Use arrows + Tab + Enter for quick command pick."
-        )
-        self._refresh_suggestions(self._input().text)
-
-    def _show_help_screen(self) -> None:
-        self.mode = "help"
-        self.active_saved_filename = None
-        self.saved_filter_query = ""
-        self._clear_content()
-        self._update_context()
-        mount_renderables(self._mount, help_renderables())
-
-        self._set_hint(
-            "Commands: /home /saved [/filter] /open-latest /claude /gpt /gemini /rerun /exit"
-        )
-        self._refresh_suggestions(self._input().text)
-
-    def _show_provider_screen(self, provider: Provider) -> None:
-        self.mode = "provider"
-        self.active_provider = provider
-        self.active_saved_filename = None
-        self.saved_filter_query = ""
-        self.saved_commands = {}
-        self._clear_content()
-        self._update_context()
-        mount_renderables(self._mount, provider_renderables(provider))
-
-        self._set_hint("Provider mode active. Commands: /rerun /saved /back /home")
-        self._refresh_suggestions(self._input().text)
-
-    def _show_processing_screen(self, provider: Provider, pdf_count: int) -> None:
-        self.mode = "provider"
-        self.saved_filter_query = ""
-        self._clear_content()
-        self._update_context()
-        mount_renderables(
-            self._mount,
-            processing_renderables(provider=provider, pdf_count=pdf_count),
-        )
-        self._set_hint("Running...")
-
-    def _show_provider_result(
-        self,
-        provider: Provider,
-        rows,
-        uploads,
-        csv_path: Path,
-        timestamp: str,
-        requested_uploads: int,
-        notices: list[str],
-    ) -> None:
-        self.mode = "provider_result"
-        self.active_provider = provider
-        self.active_saved_filename = None
-        self.saved_filter_query = ""
-        self._clear_content()
-        self._update_context()
-        mount_renderables(
-            self._mount,
-            provider_result_renderables(
-                provider=provider,
-                rows=rows,
-                uploads=uploads,
-                csv_path=csv_path,
-                timestamp=timestamp,
-                requested_uploads=requested_uploads,
-                notices=notices,
-            ),
-        )
-
-        self._set_hint("Quick actions: /rerun /open-latest /saved /back.")
-        self._refresh_suggestions(self._input().text)
-
-    def _show_saved_screen(self, filter_query: str = "") -> None:
-        self.mode = "saved"
-        self.active_saved_filename = None
-        self.saved_filter_query = filter_query.strip()
-        self._clear_content()
-
-        base_dir = Path("outputs")
-        all_saved = self.use_cases.list_saved_runs(base_dir=base_dir)
-        saved = self.use_cases.filter_saved_runs(
-            saved=all_saved,
-            filter_query=self.saved_filter_query,
-        )
-        self.saved_commands = build_saved_command_map(saved=saved, base_dir=base_dir)
-        self._update_context()
-        mount_renderables(
-            self._mount,
-            saved_renderables(
-                saved=saved,
-                base_dir=base_dir,
-                filter_query=self.saved_filter_query,
-                total_count=len(all_saved),
-            ),
-        )
-
-        if not all_saved:
-            self._set_hint("No saved runs yet. Next step: /gpt, /claude, or /gemini.")
-            self._refresh_suggestions(self._input().text)
-            return
-
-        if self.saved_filter_query and not saved:
-            self._set_hint(
-                f"No results for filter '{self.saved_filter_query}'. Try /saved, /saved today, or /saved gpt."
-            )
-            self._refresh_suggestions(self._input().text)
-            return
-
-        self._set_hint(
-            "Saved mode: /saved <keyword>, /saved today, /saved gpt, or type /<provider>/<file.csv>."
-        )
-        self._refresh_suggestions(self._input().text)
-
-    def _show_saved_detail(self, item: SavedRun) -> None:
-        self.mode = "saved_detail"
-        self.active_saved_filename = item.path.name
-        self._clear_content()
-        self._update_context()
-
-        rows = self.use_cases.read_saved_rows(path=item.path)
-        mount_renderables(self._mount, saved_detail_renderables(item=item, rows=rows))
-
-        self._set_hint("Use /saved for another file or /back.")
-        self._refresh_suggestions(self._input().text)
-
-    def _current_suggestion_pool(self) -> list[str]:
-        pool = set(GLOBAL_COMMANDS)
-        pool.update(
-            {
-                "/saved gpt",
-                "/saved claude",
-                "/saved gemini",
-                "/saved today",
-            }
-        )
-        pool.update(self.saved_commands.keys())
-        return sorted(pool)
-
-    def _refresh_suggestions(self, raw_input: str) -> None:
-        value = raw_input.strip().lower()
-        if not value.startswith("/"):
-            self.filtered_suggestions = []
-            self.selected_suggestion = 0
-            self._suggestions_body().update("")
-            self._suggestions().scroll_home(animate=False)
-            self._show_suggestions_dropdown(False)
-            return
-
-        query = value.splitlines()[0]
-        pool = self._current_suggestion_pool()
-        if query == "/":
-            matches = pool
-        else:
-            matches = [item for item in pool if item.startswith(query)]
-            if not matches:
-                matches = [item for item in pool if query in item]
-
-        self.filtered_suggestions = matches
-        if self.selected_suggestion >= len(self.filtered_suggestions):
-            self.selected_suggestion = 0
-        self._show_suggestions_dropdown(True)
-        self._render_suggestions()
-
-    def _render_suggestions(self) -> None:
-        if not self.filtered_suggestions:
-            self._suggestions_body().update("[dim]No matching suggestions[/dim]")
-            self._suggestions().scroll_home(animate=False)
-            return
-
-        lines: list[str] = []
-        for idx, item in enumerate(self.filtered_suggestions):
-            if idx == self.selected_suggestion:
-                lines.append(f"[black on #93c5fd]> {item}[/]")
-            else:
-                lines.append(f"  {item}")
-        self._suggestions_body().update("\n".join(lines))
-        self._suggestions().scroll_to(y=self.selected_suggestion, animate=False)
 
 
 def main() -> None:
