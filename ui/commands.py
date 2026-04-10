@@ -1,20 +1,3 @@
-from services.mock_analyzer import Provider
+from presentation.textual.commands import GLOBAL_COMMANDS, PROVIDER_COMMANDS
 
-GLOBAL_COMMANDS = {
-    "/home",
-    "/saved",
-    "/open-latest",
-    "/claude",
-    "/gpt",
-    "/gemini",
-    "/rerun",
-    "/help",
-    "/back",
-    "/exit",
-}
-
-PROVIDER_COMMANDS = {
-    "/claude": Provider.CLAUDE,
-    "/gpt": Provider.GPT,
-    "/gemini": Provider.GEMINI,
-}
+__all__ = ["GLOBAL_COMMANDS", "PROVIDER_COMMANDS"]

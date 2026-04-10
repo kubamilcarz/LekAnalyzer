@@ -4,6 +4,11 @@ Textual-based Python CLI for running mock LEK analysis flows and exporting CSV r
 
 ## Features (v1)
 
+- Layered architecture:
+  - `presentation/` (Textual CLI)
+  - `application/` (use-cases and orchestration)
+  - `domain/` (typed core models/rules)
+  - `infrastructure/` (mock analyzer, local file adapters)
 - Screen-based UX: each action replaces the previous content screen
 - Static top input field that stays visible across screens
 - Scrollable content area for long results
