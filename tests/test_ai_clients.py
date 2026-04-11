@@ -12,8 +12,11 @@ from infrastructure.ai_clients import (
     _extract_claude_structured_rows,
     _extract_gemini_structured_rows,
     _extract_openai_tool_rows,
+    _gemini_media_type_for_path,
+    _gemini_uploaded_file_reference,
     _next_claude_retry_max_tokens,
     _retry_claude_on_max_tokens,
+    _upload_gemini_file_references,
     _upload_claude_file_ids,
     _rows_from_payload,
 )
@@ -238,6 +241,76 @@ def test_extract_gemini_structured_rows_returns_none_without_function_call() -> 
     response = _Obj(candidates=[_Obj(content=_Obj(parts=[_Obj(text='{"rows":[]}')]))])
 
     assert _extract_gemini_structured_rows(response) is None
+
+
+class _GeminiFilesUploadStub:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.fail_contains: str = ""
+
+    def upload(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append(kwargs)
+        file_value = str(kwargs.get("file") or kwargs.get("path") or "")
+        if self.fail_contains and self.fail_contains in file_value:
+            raise RuntimeError("upload failed")
+        index = len(self.calls)
+        return _Obj(uri=f"gs://bucket/file-{index}", name=f"files/{index}")
+
+
+def test_gemini_media_type_for_path_supports_staged_attachment_suffixes(tmp_path: Path) -> None:
+    assert _gemini_media_type_for_path(tmp_path / "sample.pdf") == "application/pdf"
+    assert _gemini_media_type_for_path(tmp_path / "sample.doc") == "application/msword"
+    assert _gemini_media_type_for_path(tmp_path / "sample.docx") == (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    assert _gemini_media_type_for_path(tmp_path / "sample.txt") is None
+
+
+def test_gemini_uploaded_file_reference_handles_direct_and_nested_shapes() -> None:
+    direct = _Obj(uri="gs://bucket/object", name="files/1")
+    nested = _Obj(file=_Obj(uri="gs://bucket/nested", name="files/2"))
+    invalid = _Obj(foo="bar")
+
+    assert _gemini_uploaded_file_reference(direct) is direct
+    assert _gemini_uploaded_file_reference(nested) is nested.file
+    assert _gemini_uploaded_file_reference(invalid) is None
+
+
+def test_upload_gemini_file_references_uploads_supported_existing_files(tmp_path: Path) -> None:
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+    unsupported = tmp_path / "notes.txt"
+    unsupported.write_text("ignore")
+    missing = tmp_path / "missing.docx"
+    files = _GeminiFilesUploadStub()
+    client = _Obj(files=files)
+
+    uploaded = _upload_gemini_file_references(
+        client=client,
+        file_paths=[pdf, unsupported, missing],
+    )
+
+    assert len(uploaded) == 1
+    assert len(files.calls) == 1
+
+
+def test_upload_gemini_file_references_continues_when_one_file_fails(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"%PDF-1.4 bad")
+    good = tmp_path / "good.docx"
+    good.write_bytes(b"PK mock")
+    files = _GeminiFilesUploadStub()
+    files.fail_contains = "bad.pdf"
+    client = _Obj(files=files)
+
+    uploaded = _upload_gemini_file_references(
+        client=client,
+        file_paths=[bad, good],
+    )
+
+    assert len(uploaded) == 1
+    assert str(getattr(uploaded[0], "name", "")).startswith("files/")
+    assert len(files.calls) >= 2
 
 
 def test_extract_claude_structured_rows_from_tool_use_block() -> None:

@@ -26,6 +26,11 @@ _CLAUDE_MAX_TOKENS_RECOVERY_CAP = 32768
 _CLAUDE_FILES_API_BETA = "files-api-2025-04-14"
 _STRUCTURED_TOOL_NAME = "submit_analysis_rows"
 _OPENAI_STRUCTURED_TOOL_NAME = _STRUCTURED_TOOL_NAME
+_GEMINI_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
 _CLAUDE_MEDIA_TYPES = {
     ".pdf": "application/pdf",
     ".doc": "application/msword",
@@ -569,10 +574,20 @@ class GeminiClientAdapter:
                     )
                 )
 
-            for file_path in request.file_paths:
-                if file_path.exists():
-                    uploaded = client.files.upload(file=str(file_path))
-                    contents.append(uploaded)
+            uploaded_files = _upload_gemini_file_references(
+                client=client,
+                file_paths=request.file_paths,
+            )
+            contents.extend(uploaded_files)
+
+            if not contents:
+                return None, AIError(
+                    kind=AIErrorKind.VALIDATION,
+                    message=(
+                        f"{request.provider.value} request has no analyzable content "
+                        "(no text and no uploadable attachments)."
+                    ),
+                )
 
             config_kwargs: dict[str, Any] = {
                 "tools": [_gemini_structured_tool(types)],
@@ -603,6 +618,77 @@ class GeminiClientAdapter:
                 message=f"{request.provider.value} did not return structured tool rows.",
             )
         return AIResponse(text=text or "", rows=structured_rows), None
+
+
+def _upload_gemini_file_references(*, client: Any, file_paths: list[Path]) -> list[Any]:
+    uploaded_references: list[Any] = []
+    files_api = _read_field(client, "files")
+    upload_method = _read_field(files_api, "upload")
+    if not callable(upload_method):
+        raise RuntimeError("Gemini client does not expose files.upload API.")
+
+    for path in file_paths:
+        if not path.exists():
+            continue
+        media_type = _gemini_media_type_for_path(path)
+        if media_type is None:
+            continue
+        try:
+            uploaded = _upload_gemini_file(
+                upload_method=upload_method,
+                file_path=path,
+                media_type=media_type,
+            )
+        except Exception:
+            continue
+        reference = _gemini_uploaded_file_reference(uploaded)
+        if reference is None:
+            continue
+        uploaded_references.append(reference)
+
+    return uploaded_references
+
+
+def _upload_gemini_file(*, upload_method: Any, file_path: Path, media_type: str) -> Any:
+    file_text = str(file_path)
+    candidates = [
+        {"file": file_text, "config": {"mime_type": media_type}},
+        {"file": file_text, "mime_type": media_type},
+        {"path": file_text, "config": {"mime_type": media_type}},
+        {"path": file_text, "mime_type": media_type},
+        {"file": file_text},
+        {"path": file_text},
+    ]
+    last_error: Exception | None = None
+    for kwargs in candidates:
+        try:
+            return upload_method(**kwargs)
+        except Exception as exc:
+            last_error = exc
+            continue
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Unable to upload attachment using Gemini files API.")
+
+
+def _gemini_uploaded_file_reference(uploaded: Any) -> Any | None:
+    uri = _as_nonempty_text(_read_field(uploaded, "uri"))
+    name = _as_nonempty_text(_read_field(uploaded, "name"))
+    file_id = _as_nonempty_text(_read_field(uploaded, "id"))
+    if uri is not None or name is not None or file_id is not None:
+        return uploaded
+
+    nested_file = _read_field(uploaded, "file")
+    nested_uri = _as_nonempty_text(_read_field(nested_file, "uri"))
+    nested_name = _as_nonempty_text(_read_field(nested_file, "name"))
+    nested_id = _as_nonempty_text(_read_field(nested_file, "id"))
+    if nested_uri is None and nested_name is None and nested_id is None:
+        return None
+    return nested_file
+
+
+def _gemini_media_type_for_path(path: Path) -> str | None:
+    return _GEMINI_MEDIA_TYPES.get(path.suffix.lower())
 
 
 def _gemini_structured_tool(types: Any) -> Any:
