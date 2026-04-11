@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.console import Console, RenderableType
+from rich.panel import Panel
 from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widget import Widget
@@ -133,6 +135,51 @@ class ViewMixin:
             return
         self._content().mount(Static(renderable))
 
+    def _mount_and_cache(self, renderables: list[RenderableType]) -> None:
+        mount_renderables(self._mount, renderables)
+        self._cache_screen_text(renderables)
+
+    def _cache_screen_text(self, renderables: list[RenderableType]) -> None:
+        width = max(80, (self.size.width or 120) - 4)
+        console = Console(width=width, record=True, no_color=True)
+        for renderable in renderables:
+            if isinstance(renderable, Widget):
+                continue
+            console.print(renderable)
+        self.last_screen_text = console.export_text(styles=False).strip()
+
+    def _append_screen_text(self, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
+        if self.last_screen_text:
+            self.last_screen_text = f"{self.last_screen_text}\n\n{text}"
+            return
+        self.last_screen_text = text
+
+    def _show_selectable_screen_text(self) -> None:
+        text = self.last_screen_text.strip()
+        if not text:
+            self._set_hint("No screen text available to select yet.")
+            return
+        for existing in self.query("#selectable_output"):
+            existing.remove()
+        for existing in self.query("#selectable_hint"):
+            existing.remove()
+        self._mount(
+            Panel(
+                Text("Selectable view: mark text and copy in your terminal.", style="bold cyan"),
+                border_style="cyan",
+            )
+        )
+        selectable = TextArea(text, id="selectable_output")
+        selectable.read_only = True
+        selectable.show_line_numbers = False
+        self._content().mount(selectable)
+        selectable.focus()
+        self._mount(Static("Use /copy to copy all visible screen text to clipboard.", id="selectable_hint"))
+        self._set_hint("Selectable text view opened at the bottom of content.")
+
     def _show_home_screen(self) -> None:
         self.mode = "home"
         self.active_provider = None
@@ -143,7 +190,8 @@ class ViewMixin:
         self._update_context()
 
         saved = self.use_cases.list_saved_runs(base_dir=Path("outputs"))
-        mount_renderables(self._mount, home_renderables(saved))
+        renderables = home_renderables(saved)
+        self._mount_and_cache(renderables)
 
         self._set_hint(
             "Type `/` for suggestions. Use arrows + Tab + Enter for quick command pick."
@@ -156,10 +204,11 @@ class ViewMixin:
         self.saved_filter_query = ""
         self._clear_content()
         self._update_context()
-        mount_renderables(self._mount, help_renderables())
+        renderables = help_renderables()
+        self._mount_and_cache(renderables)
 
         self._set_hint(
-            "Commands: /home /saved [/filter] /open-latest /claude /gpt /gemini /rerun /exit"
+            "Commands: /home /saved [/filter] /open-latest /claude /gpt /gemini /rerun /copy /select /exit"
         )
         self._refresh_suggestions(self._input().text)
 
@@ -171,9 +220,10 @@ class ViewMixin:
         self.saved_commands = {}
         self._clear_content()
         self._update_context()
-        mount_renderables(self._mount, provider_renderables(provider))
+        renderables = provider_renderables(provider)
+        self._mount_and_cache(renderables)
 
-        self._set_hint("Provider mode active. Commands: /rerun /saved /back /home")
+        self._set_hint("Provider mode active. Commands: /rerun /saved /copy /select /back /home")
         self._refresh_suggestions(self._input().text)
 
     def _show_processing_screen(self, provider, pdf_count: int) -> None:
@@ -181,10 +231,8 @@ class ViewMixin:
         self.saved_filter_query = ""
         self._clear_content()
         self._update_context()
-        mount_renderables(
-            self._mount,
-            processing_renderables(provider=provider, pdf_count=pdf_count),
-        )
+        renderables = processing_renderables(provider=provider, pdf_count=pdf_count)
+        self._mount_and_cache(renderables)
         self._set_hint("Running...")
 
     def _show_provider_result(
@@ -203,20 +251,18 @@ class ViewMixin:
         self.saved_filter_query = ""
         self._clear_content()
         self._update_context()
-        mount_renderables(
-            self._mount,
-            provider_result_renderables(
-                provider=provider,
-                rows=rows,
-                uploads=uploads,
-                csv_path=csv_path,
-                timestamp=timestamp,
-                requested_uploads=requested_uploads,
-                notices=notices,
-            ),
+        renderables = provider_result_renderables(
+            provider=provider,
+            rows=rows,
+            uploads=uploads,
+            csv_path=csv_path,
+            timestamp=timestamp,
+            requested_uploads=requested_uploads,
+            notices=notices,
         )
+        self._mount_and_cache(renderables)
 
-        self._set_hint("Quick actions: /rerun /open-latest /saved /back.")
+        self._set_hint("Quick actions: /rerun /open-latest /saved /copy /select /back.")
         self._refresh_suggestions(self._input().text)
 
     def _show_saved_screen(self, filter_query: str = "") -> None:
@@ -233,15 +279,13 @@ class ViewMixin:
         )
         self.saved_commands = build_saved_command_map(saved=saved, base_dir=base_dir)
         self._update_context()
-        mount_renderables(
-            self._mount,
-            saved_renderables(
-                saved=saved,
-                base_dir=base_dir,
-                filter_query=self.saved_filter_query,
-                total_count=len(all_saved),
-            ),
+        renderables = saved_renderables(
+            saved=saved,
+            base_dir=base_dir,
+            filter_query=self.saved_filter_query,
+            total_count=len(all_saved),
         )
+        self._mount_and_cache(renderables)
 
         if not all_saved:
             self._set_hint("No saved runs yet. Next step: /gpt, /claude, or /gemini.")
@@ -267,7 +311,8 @@ class ViewMixin:
         self._update_context()
 
         rows = self.use_cases.read_saved_rows(path=item.path)
-        mount_renderables(self._mount, saved_detail_renderables(item=item, rows=rows))
+        renderables = saved_detail_renderables(item=item, rows=rows)
+        self._mount_and_cache(renderables)
 
         self._set_hint("Use /saved for another file or /back.")
         self._refresh_suggestions(self._input().text)

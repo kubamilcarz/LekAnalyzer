@@ -79,4 +79,16 @@ Screen {
     height: 1;
     content-align: center middle;
 }
+
+#selectable_output {
+    height: 16;
+    border: round #3b4557;
+    background: #1a2230;
+    color: #e5e7eb;
+    margin: 1 0;
+}
+
+#selectable_hint {
+    color: #93c5fd;
+}
 """

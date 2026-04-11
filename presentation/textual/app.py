@@ -33,7 +33,7 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
     BINDINGS = [
         Binding("ctrl+enter", "submit", "Submit"),
         Binding("ctrl+l", "clear_input", "Clear Input"),
-        Binding("ctrl+c", "quit", "Exit"),
+        Binding("ctrl+y", "copy_screen", "Copy Screen"),
         Binding("pageup", "scroll_content_up", "Scroll Up"),
         Binding("pagedown", "scroll_content_down", "Scroll Down"),
         Binding("ctrl+d", "quit", "Exit"),
@@ -167,6 +167,14 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
     def last_hint(self, value: str) -> None:
         self._state.last_hint = value
 
+    @property
+    def last_screen_text(self) -> str:
+        return self._state.last_screen_text
+
+    @last_screen_text.setter
+    def last_screen_text(self, value: str) -> None:
+        self._state.last_screen_text = value
+
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="content")
         with VerticalScroll(id="suggestions"):
@@ -282,6 +290,9 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
 
     def action_submit(self) -> None:
         self.run_worker(self._submit(), exclusive=True, thread=False)
+
+    def action_copy_screen(self) -> None:
+        self._copy_current_screen_text()
 
 
 def main() -> None:

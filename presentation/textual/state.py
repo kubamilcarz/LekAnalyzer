@@ -21,3 +21,4 @@ class AppState:
     last_payload_raw: str = ""
     last_context: str = ""
     last_hint: str = ""
+    last_screen_text: str = ""

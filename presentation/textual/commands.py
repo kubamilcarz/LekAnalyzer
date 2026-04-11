@@ -8,6 +8,8 @@ GLOBAL_COMMANDS = {
     "/gpt",
     "/gemini",
     "/rerun",
+    "/copy",
+    "/select",
     "/help",
     "/back",
     "/exit",

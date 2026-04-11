@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import shutil
+import subprocess
 
 from rich.panel import Panel
 from rich.text import Text
@@ -99,6 +101,20 @@ class CommandMixin:
                 self._set_hint("Usage: /rerun")
                 return
             await self._rerun_last_payload()
+            return
+
+        if base_command == "/copy":
+            if command_args:
+                self._set_hint("Usage: /copy")
+                return
+            self._copy_current_screen_text()
+            return
+
+        if base_command == "/select":
+            if command_args:
+                self._set_hint("Usage: /select")
+                return
+            self._show_selectable_screen_text()
             return
 
         if base_command == "/help":
@@ -206,6 +222,7 @@ class CommandMixin:
                     border_style="red",
                 )
             )
+            self._append_screen_text(f"Error Details\n{outcome.message}")
             self._set_hint(outcome.message)
             return
 
@@ -219,3 +236,41 @@ class CommandMixin:
             requested_uploads=outcome.requested_uploads,
             notices=outcome.notices,
         )
+
+    def _copy_current_screen_text(self) -> None:
+        text = self.last_screen_text.strip()
+        if not text:
+            self._set_hint("No screen text available to copy yet.")
+            return
+        if _copy_to_system_clipboard(text):
+            self._set_hint("Copied current screen text to clipboard.")
+            return
+        self._set_hint(
+            "Clipboard tool not found. Use /select, then select text in terminal and copy manually."
+        )
+
+
+def _copy_to_system_clipboard(text: str) -> bool:
+    commands = [
+        ["pbcopy"],
+        ["wl-copy"],
+        ["xclip", "-selection", "clipboard"],
+        ["xsel", "--clipboard", "--input"],
+        ["clip"],
+    ]
+    for command in commands:
+        binary = command[0]
+        if shutil.which(binary) is None:
+            continue
+        try:
+            subprocess.run(
+                command,
+                input=text,
+                text=True,
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    return False
