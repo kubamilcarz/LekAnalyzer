@@ -29,13 +29,23 @@ Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or 
 
 ## Environment Variables
 
+The app auto-loads `./.env` on startup.
+
 - `OPENAI_API_KEY`
 - `GEMINI_API_KEY`
-- `ANTHROPIC_API_KEY`
+- `ANTHROPIC_API_KEY` (preferred) or `CLAUDE_API_KEY` (supported alias)
 - Optional model overrides:
   - `OPENAI_MODEL` (default: `gpt-4.1-mini`)
   - `GEMINI_MODEL` (default: `gemini-2.5-flash`)
   - `CLAUDE_MODEL` (default: `claude-3-7-sonnet-latest`)
+
+Example `.env`:
+
+```bash
+OPENAI_API_KEY=...
+GEMINI_API_KEY=...
+ANTHROPIC_API_KEY=...
+```
 
 ## Run
 

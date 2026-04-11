@@ -9,7 +9,12 @@ from textual.widgets import Static, TextArea
 
 from application import LekAnalyzerUseCases, SystemClock
 from domain import Provider, SavedRun
-from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter, MultiProviderAIClientAdapter
+from infrastructure import (
+    CsvSavedRunsRepository,
+    LocalProviderInputAdapter,
+    MultiProviderAIClientAdapter,
+    load_dotenv_file,
+)
 from presentation.textual.mixins import CommandMixin, ViewMixin
 from presentation.textual.state import AppState
 from presentation.textual.styles import APP_CSS
@@ -37,6 +42,7 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
     def __init__(self) -> None:
         super().__init__()
         self._state = AppState()
+        load_dotenv_file(Path(".env"))
 
         payload_adapter = LocalProviderInputAdapter()
         self.use_cases = LekAnalyzerUseCases(

@@ -55,13 +55,21 @@ def _resolve_model(env_name: str, default_value: str) -> str:
     return (os.getenv(env_name) or default_value).strip()
 
 
+def _read_api_key(primary: str, *aliases: str) -> str:
+    for name in (primary, *aliases):
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 class OpenAIClientAdapter:
     def __init__(self) -> None:
         self._api_key_env = "OPENAI_API_KEY"
         self._model_env = "OPENAI_MODEL"
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
-        api_key = (os.getenv(self._api_key_env) or "").strip()
+        api_key = _read_api_key(self._api_key_env)
         if not api_key:
             return None, _missing_key_error(request.provider, self._api_key_env)
 
@@ -152,7 +160,7 @@ class GeminiClientAdapter:
         self._model_env = "GEMINI_MODEL"
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
-        api_key = (os.getenv(self._api_key_env) or "").strip()
+        api_key = _read_api_key(self._api_key_env)
         if not api_key:
             return None, _missing_key_error(request.provider, self._api_key_env)
 
@@ -230,10 +238,11 @@ def _extract_gemini_text(response: Any) -> str | None:
 class ClaudeClientAdapter:
     def __init__(self) -> None:
         self._api_key_env = "ANTHROPIC_API_KEY"
+        self._api_key_alias_env = "CLAUDE_API_KEY"
         self._model_env = "CLAUDE_MODEL"
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
-        api_key = (os.getenv(self._api_key_env) or "").strip()
+        api_key = _read_api_key(self._api_key_env, self._api_key_alias_env)
         if not api_key:
             return None, _missing_key_error(request.provider, self._api_key_env)
 
