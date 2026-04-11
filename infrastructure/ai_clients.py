@@ -249,9 +249,10 @@ def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
     collected_rows: list[AIResponseRow] = []
     saw_target_tool = False
     saw_invalid_target_tool = False
+    saw_valid_target_tool = False
 
     def _collect(candidate: Any) -> None:
-        nonlocal saw_target_tool, saw_invalid_target_tool
+        nonlocal saw_target_tool, saw_invalid_target_tool, saw_valid_target_tool
         name = _tool_name(candidate)
         if name != _STRUCTURED_TOOL_NAME:
             return
@@ -265,6 +266,7 @@ def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
         if rows is None:
             saw_invalid_target_tool = True
             return
+        saw_valid_target_tool = True
         collected_rows.extend(rows)
 
     output = _as_sequence(_read_field(response, "output"))
@@ -274,6 +276,8 @@ def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
             _collect(content)
     if collected_rows:
         return collected_rows
+    if saw_valid_target_tool:
+        return []
     if saw_target_tool and saw_invalid_target_tool:
         return None
     return None
@@ -731,6 +735,7 @@ def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None
     collected_rows: list[AIResponseRow] = []
     saw_target_tool = False
     saw_invalid_target_tool = False
+    saw_valid_target_tool = False
 
     candidates = _as_sequence(_read_field(response, "candidates"))
     for candidate in candidates:
@@ -753,9 +758,12 @@ def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None
             if rows is None:
                 saw_invalid_target_tool = True
                 continue
+            saw_valid_target_tool = True
             collected_rows.extend(rows)
     if collected_rows:
         return collected_rows
+    if saw_valid_target_tool:
+        return []
     if saw_target_tool and saw_invalid_target_tool:
         return None
     return None
@@ -1131,6 +1139,7 @@ def _extract_claude_text(response: Any) -> str | None:
 
 def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] | None, str | None]:
     saw_target_tool = False
+    saw_valid_target_tool = False
     collected_rows: list[AIResponseRow] = []
     validation_errors: list[str] = []
     for item in _as_sequence(_read_field(response, "content")):
@@ -1148,11 +1157,14 @@ def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] 
             detail = row_error or "unknown validation error"
             validation_errors.append(f"required tool call failed schema validation: {detail}")
             continue
+        saw_valid_target_tool = True
         collected_rows.extend(rows)
 
     if saw_target_tool:
         if collected_rows:
             return collected_rows, None
+        if saw_valid_target_tool:
+            return [], None
         if validation_errors:
             return None, validation_errors[-1]
         return None, "required tool call returned zero rows"

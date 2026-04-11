@@ -4,3 +4,6 @@ uploads/
 .venv/
 *.egg-info
 tmp_debug/
+dist/
+build/
+lekanalyzer.spec

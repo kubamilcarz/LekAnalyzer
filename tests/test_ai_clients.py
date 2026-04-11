@@ -124,6 +124,22 @@ def test_extract_openai_tool_rows_returns_none_for_invalid_payload() -> None:
     assert _extract_openai_tool_rows(response) is None
 
 
+def test_extract_openai_tool_rows_accepts_valid_empty_rows_payload() -> None:
+    response = _Obj(
+        output=[
+            _Obj(
+                type="function_call",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                arguments='{"rows":[]}',
+            )
+        ]
+    )
+
+    rows = _extract_openai_tool_rows(response)
+
+    assert rows == []
+
+
 def test_rows_from_payload_supports_wrapped_rows_structure() -> None:
     payload = {
         "rows": [
@@ -241,6 +257,29 @@ def test_extract_gemini_structured_rows_returns_none_without_function_call() -> 
     response = _Obj(candidates=[_Obj(content=_Obj(parts=[_Obj(text='{"rows":[]}')]))])
 
     assert _extract_gemini_structured_rows(response) is None
+
+
+def test_extract_gemini_structured_rows_accepts_valid_empty_rows_payload() -> None:
+    response = _Obj(
+        candidates=[
+            _Obj(
+                content=_Obj(
+                    parts=[
+                        _Obj(
+                            function_call=_Obj(
+                                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                                args={"rows": []},
+                            )
+                        )
+                    ]
+                )
+            )
+        ]
+    )
+
+    rows = _extract_gemini_structured_rows(response)
+
+    assert rows == []
 
 
 class _GeminiFilesUploadStub:
@@ -397,6 +436,23 @@ def test_extract_claude_structured_rows_reports_missing_tool() -> None:
     assert rows is None
     assert error is not None
     assert "required tool call" in error
+
+
+def test_extract_claude_structured_rows_accepts_valid_empty_rows_payload() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={"rows": []},
+            )
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert error is None
+    assert rows == []
 
 
 def test_extract_claude_structured_rows_reports_invalid_payload() -> None:
