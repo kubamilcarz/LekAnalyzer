@@ -7,7 +7,7 @@ name = "lek-analyzer"
 version = "0.1.0"
 description = "Textual CLI for LEK analysis workflows with multiple AI providers"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.9.6"
 dependencies = [
   "anthropic>=0.40.0",
   "google-genai>=1.11.0",

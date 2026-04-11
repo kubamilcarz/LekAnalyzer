@@ -15,7 +15,8 @@ Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or 
 - Provider modes: `/claude`, `/gpt`, `/gemini`
 - Saved browser mode: `/saved` with file-command drill-down to detail view
 - Paste raw questions/answers text and submit with `Ctrl+Enter`
-- Drag/drop PDF file paths into input to stage uploads for provider requests
+- Drag/drop attachment file paths (`.pdf`, `.doc`, `.docx`) into input to stage uploads
+- Supports mixed input in one run: pasted text + attachments
 - Processing progress indicator while provider call runs
 - Auto-saved CSV results with columns:
   - `question`

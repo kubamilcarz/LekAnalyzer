@@ -2,3 +2,5 @@ outputs/
 uploads/
 .env
 .venv/
+*.egg-info
+tmp_debug/
