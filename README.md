@@ -2,6 +2,12 @@
 
 Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or Claude and exporting CSV results.
 
+## Screenshots
+
+![Home screen](assets/home.png)
+
+![Results screen](assets/results.png)
+
 ## Requirements
 
 - Python `>=3.9.6` (Python 3.11+ recommended)
