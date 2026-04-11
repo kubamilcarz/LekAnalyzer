@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-import re
 from typing import Union
 from urllib.parse import unquote, urlparse
 
@@ -17,15 +16,12 @@ from application.ports import (
 from domain import (
     AIMessage,
     AIRequest,
-    AIResponse,
-    AIResponseRow,
     AnalysisRow,
     MessageRole,
     PayloadExtractionResult,
     Provider,
     SavedRun,
     UploadedPDF,
-    parse_probability,
 )
 
 _JSON_ROWS_INSTRUCTION = """\
@@ -54,9 +50,6 @@ Rules:
 - reason must be a short clinical justification written in Polish.
 - If there are no valid rows, return {"rows":[]}.
 """.strip()
-_ANSWER_FIELD_RE = re.compile(r"^[A-Za-z]\.\s.+$")
-_OPTION_LINE_RE = re.compile(r"^\s*[A-Za-z]\.\s+")
-_OPTION_INLINE_RE = re.compile(r"\s+[A-Za-z]\.\s+")
 
 
 @dataclass(frozen=True)
@@ -206,18 +199,15 @@ class LekAnalyzerUseCases:
         if response is None:
             return AnalysisRunError(message=f"{provider.value} API returned no response.")
 
-        if response.rows is None:
-            return AnalysisRunError(
-                message=(
-                    f"{provider.value} response parsing failed: "
-                    "provider did not return structured rows"
-                )
+        rows = [
+            AnalysisRow(
+                question=str(item.question or ""),
+                answer=str(item.answer or ""),
+                probability=str(item.probability),
+                reason=str(item.reason or ""),
             )
-
-        try:
-            rows = _rows_from_structured_response(response.rows)
-        except ValueError as exc:
-            return AnalysisRunError(message=f"{provider.value} response parsing failed: {exc}")
+            for item in (response.rows or [])
+        ]
         if not rows:
             return AnalysisRunError(
                 message=f"{provider.value} returned no rows. Refine payload and retry."
@@ -274,85 +264,6 @@ def _looks_like_pdf_reference(line: str) -> bool:
         parsed = urlparse(value)
         return unquote(parsed.path or "").lower().endswith(".pdf")
     return lowered.endswith(".pdf")
-
-
-def _rows_from_structured_response(rows: list[AIResponseRow]) -> list[AnalysisRow]:
-    result: list[AnalysisRow] = []
-    for index, item in enumerate(rows, start=1):
-        question = _extract_question_stem(str(item.question or ""))
-        answer = str(item.answer or "")
-        reason = str(item.reason or "").strip()
-        if not question.strip():
-            raise ValueError(f"row #{index} question is missing")
-        if not _is_letter_answer(answer):
-            raise ValueError(
-                "row #"
-                f"{index} answer must be in format 'LETTER. Answer' with a single option letter"
-            )
-        if not reason:
-            raise ValueError(f"row #{index} reason is missing")
-        probability = _normalize_probability(item.probability)
-        result.append(
-            AnalysisRow(
-                question=question,
-                answer=answer,
-                probability=probability,
-                reason=reason,
-            )
-        )
-    return result
-
-
-def _normalize_probability(value: object) -> str:
-    if isinstance(value, bool):
-        raise ValueError("probability cannot be boolean")
-    if isinstance(value, (int, float)):
-        numeric = float(value)
-        if numeric < 0 or numeric > 100:
-            raise ValueError("probability must be in range 0..100")
-        return _format_probability(numeric)
-
-    text = str(value or "").strip()
-    if not text:
-        raise ValueError("probability is missing")
-    numeric = parse_probability(text)
-    if numeric is not None:
-        return _format_probability(numeric)
-    raise ValueError(f"invalid probability value: {text!r}")
-
-
-def _format_probability(value: float) -> str:
-    if value.is_integer():
-        return f"{int(value)}%"
-    formatted = f"{value:.2f}".rstrip("0").rstrip(".")
-    return f"{formatted}%"
-
-
-def _is_letter_answer(value: str) -> bool:
-    return _ANSWER_FIELD_RE.match(value) is not None
-
-
-def _extract_question_stem(value: str) -> str:
-    text = value.rstrip()
-    if not text:
-        return ""
-
-    lines = text.splitlines()
-    stem_lines: list[str] = []
-    for line in lines:
-        if _OPTION_LINE_RE.match(line):
-            break
-        stem_lines.append(line)
-
-    if stem_lines:
-        stem = "\n".join(stem_lines).rstrip()
-    else:
-        stem = text
-
-    inline_match = _OPTION_INLINE_RE.search(stem)
-    if inline_match is not None:
-        stem = stem[: inline_match.start()].rstrip()
-    return stem
 
 
 class SystemClock:

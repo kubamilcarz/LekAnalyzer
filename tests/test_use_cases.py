@@ -142,11 +142,11 @@ def test_run_provider_payload_prefers_structured_rows_when_present(tmp_path: Pat
 
     assert isinstance(outcome, AnalysisRunSuccess)
     assert outcome.rows[0].question == "Structured question"
-    assert outcome.rows[0].probability == "87.5%"
+    assert outcome.rows[0].probability == "87.5"
     assert outcome.rows[0].reason == "Structured rationale."
 
 
-def test_run_provider_payload_strips_options_from_question_field(tmp_path: Path) -> None:
+def test_run_provider_payload_preserves_question_field_as_returned(tmp_path: Path) -> None:
     use_cases, client = _build_use_cases()
     client.next_response_rows = [
         AIResponseRow(
@@ -166,10 +166,10 @@ def test_run_provider_payload_strips_options_from_question_field(tmp_path: Path)
     )
 
     assert isinstance(outcome, AnalysisRunSuccess)
-    assert outcome.rows[0].question == "Q?"
+    assert outcome.rows[0].question == "Q?\nA. Option A\nB. Option B\nC. Option C"
 
 
-def test_run_provider_payload_rejects_missing_reason(tmp_path: Path) -> None:
+def test_run_provider_payload_accepts_missing_reason_without_local_validation(tmp_path: Path) -> None:
     use_cases, client = _build_use_cases()
     client.next_response_rows = [
         AIResponseRow(
@@ -187,8 +187,8 @@ def test_run_provider_payload_rejects_missing_reason(tmp_path: Path) -> None:
         uploads_dir=tmp_path / "uploads",
         outputs_dir=tmp_path / "outputs",
     )
-    assert isinstance(outcome, AnalysisRunError)
-    assert outcome.message.startswith("claude response parsing failed")
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert outcome.rows[0].reason == ""
 
 
 def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> None:
@@ -215,12 +215,10 @@ def test_run_provider_payload_rejects_missing_structured_rows(tmp_path: Path) ->
         outputs_dir=tmp_path / "outputs",
     )
     assert isinstance(outcome, AnalysisRunError)
-    assert outcome.message == (
-        "claude response parsing failed: provider did not return structured rows"
-    )
+    assert outcome.message == "claude returned no rows. Refine payload and retry."
 
 
-def test_run_provider_payload_rejects_answer_without_letter_prefix(tmp_path: Path) -> None:
+def test_run_provider_payload_accepts_answer_without_letter_prefix(tmp_path: Path) -> None:
     use_cases, client = _build_use_cases()
     client.next_response_rows = [
         AIResponseRow(
@@ -239,11 +237,8 @@ def test_run_provider_payload_rejects_answer_without_letter_prefix(tmp_path: Pat
         outputs_dir=tmp_path / "outputs",
     )
 
-    assert isinstance(outcome, AnalysisRunError)
-    assert (
-        outcome.message
-        == "gpt response parsing failed: row #1 answer must be in format 'LETTER. Answer' with a single option letter"
-    )
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert outcome.rows[0].answer == "Option text only"
 
 
 def test_run_provider_payload_accepts_answer_with_letter_e(tmp_path: Path) -> None:

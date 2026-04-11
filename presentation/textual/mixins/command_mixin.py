@@ -192,10 +192,6 @@ class CommandMixin:
             return
 
         extraction = self.use_cases.extract_payload(raw_text=raw_value, cwd=Path.cwd())
-        validation_error = self.use_cases.validate_payload_extraction(extraction)
-        if validation_error is not None:
-            self._set_hint(validation_error)
-            return
 
         if remember_for_rerun:
             self.last_payload_provider = provider
