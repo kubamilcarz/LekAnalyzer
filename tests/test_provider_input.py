@@ -12,7 +12,7 @@ def test_extract_text_and_pdf_paths_detects_dragged_pdf(tmp_path: Path) -> None:
 
     result = extract_text_and_pdf_paths(raw_text=raw, cwd=tmp_path)
 
-    assert result.text_payload == "Question 1\nAnswer 1"
+    assert result.text_payload == raw
     assert result.pdf_paths == [pdf.resolve()]
     assert result.invalid_pdf_references == []
 
@@ -23,9 +23,30 @@ def test_extract_text_and_pdf_paths_flags_invalid_pdf_reference(tmp_path: Path) 
 
     result = extract_text_and_pdf_paths(raw_text=raw, cwd=tmp_path)
 
-    assert result.text_payload == "Question 1\nAnswer 1"
+    assert result.text_payload == raw
     assert result.pdf_paths == []
     assert result.invalid_pdf_references == [str(missing_pdf)]
+
+
+def test_extract_text_and_pdf_paths_keeps_long_non_pdf_lines_as_text(tmp_path: Path) -> None:
+    long_line = "30. " + ("bardzo długie pytanie kliniczne " * 80)
+    raw = f"{long_line}\nA. odpowiedz"
+
+    result = extract_text_and_pdf_paths(raw_text=raw, cwd=tmp_path)
+
+    assert result.pdf_paths == []
+    assert result.invalid_pdf_references == []
+    assert result.text_payload == raw
+
+
+def test_extract_text_and_pdf_paths_handles_too_long_pdf_candidate(tmp_path: Path) -> None:
+    too_long_pdf = "a" * 300 + ".pdf"
+
+    result = extract_text_and_pdf_paths(raw_text=too_long_pdf, cwd=tmp_path)
+
+    assert result.pdf_paths == []
+    assert result.invalid_pdf_references == [too_long_pdf]
+    assert result.text_payload == too_long_pdf
 
 
 def test_stage_pdf_uploads_copies_pdf(tmp_path: Path) -> None:

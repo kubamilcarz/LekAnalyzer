@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import json
 from pathlib import Path
 
 from application import AnalysisRunError, AnalysisRunSuccess, LekAnalyzerUseCases
@@ -17,17 +16,15 @@ class _FixedClock:
 class _FakeAIClient:
     def __init__(self) -> None:
         self.last_request: AIRequest | None = None
-        self.next_response_text = json.dumps(
-            [
-                {
-                    "question": "Question 1",
-                    "answer": "A",
-                    "probability": 77.0,
-                    "reason": "Most likely based on guideline criteria.",
-                }
-            ]
-        )
-        self.next_response_rows: list[AIResponseRow] | None = None
+        self.next_response_text = ""
+        self.next_response_rows: list[AIResponseRow] | None = [
+            AIResponseRow(
+                question="Question 1",
+                answer="A. Answer 1",
+                probability=77.0,
+                reason="Most likely based on guideline criteria.",
+            )
+        ]
         self.next_error: AIError | None = None
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
@@ -96,7 +93,7 @@ def test_run_provider_payload_supports_file_only_input(tmp_path: Path) -> None:
     assert outcome.csv_path.exists()
     assert client.last_request is not None
     assert client.last_request.file_paths
-    assert client.last_request.messages[0].text.startswith("Analyze attached files")
+    assert client.last_request.messages[0].text == str(pdf)
     assert "Attachment prompt" in client.last_request.system_prompt
 
 
@@ -116,6 +113,9 @@ def test_run_provider_payload_uses_strict_json_contract_without_uploads(tmp_path
     prompt = client.last_request.system_prompt
     assert "System prompt" in prompt
     assert '"reason"' in prompt
+    assert 'Top-level key must be exactly: rows.' in prompt
+    assert "question must be copied verbatim" in prompt
+    assert "answer must be copied verbatim" in prompt
     assert "probability must be a JSON number" in prompt
     assert "Attachment prompt" not in prompt
 
@@ -126,7 +126,7 @@ def test_run_provider_payload_prefers_structured_rows_when_present(tmp_path: Pat
     client.next_response_rows = [
         AIResponseRow(
             question="Structured question",
-            answer="B",
+            answer="B. Structured option",
             probability=87.5,
             reason="Structured rationale.",
         )
@@ -148,9 +148,14 @@ def test_run_provider_payload_prefers_structured_rows_when_present(tmp_path: Pat
 
 def test_run_provider_payload_rejects_missing_reason(tmp_path: Path) -> None:
     use_cases, client = _build_use_cases()
-    client.next_response_text = json.dumps(
-        [{"question": "Question 1", "answer": "A", "probability": 77.0}]
-    )
+    client.next_response_rows = [
+        AIResponseRow(
+            question="Question 1",
+            answer="A. Option A",
+            probability=77.0,
+            reason="",
+        )
+    ]
 
     extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
     outcome = use_cases.run_provider_payload(
@@ -174,9 +179,10 @@ def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> N
     assert validation_error.startswith("Invalid PDF reference")
 
 
-def test_run_provider_payload_rejects_invalid_json_response(tmp_path: Path) -> None:
+def test_run_provider_payload_rejects_missing_structured_rows(tmp_path: Path) -> None:
     use_cases, client = _build_use_cases()
     client.next_response_text = "not-json"
+    client.next_response_rows = None
 
     extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
     outcome = use_cases.run_provider_payload(
@@ -186,7 +192,35 @@ def test_run_provider_payload_rejects_invalid_json_response(tmp_path: Path) -> N
         outputs_dir=tmp_path / "outputs",
     )
     assert isinstance(outcome, AnalysisRunError)
-    assert outcome.message.startswith("claude response parsing failed")
+    assert outcome.message == (
+        "claude response parsing failed: provider did not return structured rows"
+    )
+
+
+def test_run_provider_payload_rejects_answer_without_letter_prefix(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_rows = [
+        AIResponseRow(
+            question="Question 1",
+            answer="Option text only",
+            probability=77.0,
+            reason="Reason",
+        )
+    ]
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nA. Option", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunError)
+    assert (
+        outcome.message
+        == "gpt response parsing failed: row #1 answer must be in format 'LETTER. Answer' with letter A-D"
+    )
 
 
 def test_run_provider_payload_surfaces_provider_error(tmp_path: Path) -> None:

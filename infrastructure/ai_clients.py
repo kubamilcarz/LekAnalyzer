@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from domain import (
@@ -20,7 +21,10 @@ from domain import (
 _DEFAULT_OPENAI_MODEL = "gpt-5.4-2026-03-05"
 _DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 _DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
-_OPENAI_STRUCTURED_TOOL_NAME = "submit_analysis_rows"
+_STRUCTURED_TOOL_NAME = "submit_analysis_rows"
+_OPENAI_STRUCTURED_TOOL_NAME = _STRUCTURED_TOOL_NAME
+_ANSWER_FIELD_PATTERN = r"^[A-D]\.\s.+$"
+_ANSWER_FIELD_RE = re.compile(_ANSWER_FIELD_PATTERN)
 _STRUCTURED_ROWS_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -32,26 +36,11 @@ _STRUCTURED_ROWS_SCHEMA = {
                 "additionalProperties": False,
                 "properties": {
                     "question": {"type": "string"},
-                    "answer": {"type": "string"},
-                    "probability": {"type": "number"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["question", "answer", "probability", "reason"],
-            },
-        }
-    },
-    "required": ["rows"],
-}
-_GEMINI_STRUCTURED_ROWS_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "rows": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string"},
-                    "answer": {"type": "string"},
+                    "answer": {
+                        "type": "string",
+                        "pattern": _ANSWER_FIELD_PATTERN,
+                        "description": "Selected option copied verbatim in format: LETTER. Answer",
+                    },
                     "probability": {"type": "number"},
                     "reason": {"type": "string"},
                 },
@@ -63,9 +52,15 @@ _GEMINI_STRUCTURED_ROWS_SCHEMA = {
 }
 _OPENAI_STRUCTURED_TOOL = {
     "type": "function",
-    "name": _OPENAI_STRUCTURED_TOOL_NAME,
+    "name": _STRUCTURED_TOOL_NAME,
     "description": "Return extracted LEK analysis rows in strict structured format.",
     "parameters": _STRUCTURED_ROWS_SCHEMA,
+    "strict": True,
+}
+_ANTHROPIC_STRUCTURED_TOOL = {
+    "name": _STRUCTURED_TOOL_NAME,
+    "description": "Return extracted LEK analysis rows in strict structured format.",
+    "input_schema": _STRUCTURED_ROWS_SCHEMA,
     "strict": True,
 }
 
@@ -144,17 +139,17 @@ class OpenAIClientAdapter:
                 model=model,
                 input=input_payload,
                 tools=[_OPENAI_STRUCTURED_TOOL],
-                tool_choice={"type": "function", "name": _OPENAI_STRUCTURED_TOOL_NAME},
+                tool_choice={"type": "function", "name": _STRUCTURED_TOOL_NAME},
             )
             structured_rows = _extract_openai_tool_rows(response)
             text = _extract_openai_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
-        if structured_rows is None and text is None:
+        if structured_rows is None:
             return None, AIError(
-                kind=AIErrorKind.UNKNOWN,
-                message=f"{request.provider.value} returned empty response text.",
+                kind=AIErrorKind.VALIDATION,
+                message=f"{request.provider.value} did not return structured tool rows.",
             )
         return AIResponse(text=text or "", rows=structured_rows), None
 
@@ -170,6 +165,8 @@ def _build_openai_input(request: AIRequest, client: Any) -> list[dict[str, Any]]
         )
 
     for message in request.messages:
+        if message.role is MessageRole.SYSTEM:
+            continue
         role = _openai_role(message.role)
         text = message.text.strip()
         if not text:
@@ -233,7 +230,7 @@ def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
 
 def _extract_rows_from_tool_call(candidate: Any) -> list[AIResponseRow] | None:
     name = _tool_name(candidate)
-    if name != _OPENAI_STRUCTURED_TOOL_NAME:
+    if name != _STRUCTURED_TOOL_NAME:
         return None
     arguments = _tool_arguments(candidate)
     payload = _parse_json_object(arguments)
@@ -258,11 +255,17 @@ def _tool_arguments(candidate: Any) -> Any:
     direct = _read_field(candidate, "arguments")
     if direct is not None:
         return direct
+    direct = _read_field(candidate, "args")
+    if direct is not None:
+        return direct
     direct = _read_field(candidate, "input")
     if direct is not None:
         return direct
     function_obj = _read_field(candidate, "function")
-    return _read_field(function_obj, "arguments")
+    nested = _read_field(function_obj, "arguments")
+    if nested is not None:
+        return nested
+    return _read_field(function_obj, "args")
 
 
 def _parse_json_object(value: Any) -> dict[str, Any] | None:
@@ -282,39 +285,6 @@ def _parse_json_object(value: Any) -> dict[str, Any] | None:
     return parsed
 
 
-def _parse_json_value(value: Any) -> Any | None:
-    if isinstance(value, (dict, list)):
-        return value
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-
-    for open_char, close_char in [("[", "]"), ("{", "}")]:
-        start = text.find(open_char)
-        end = text.rfind(close_char)
-        if start == -1 or end == -1 or start >= end:
-            continue
-        fragment = text[start : end + 1]
-        try:
-            return json.loads(fragment)
-        except json.JSONDecodeError:
-            continue
-    return None
-
-
 def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
     if isinstance(payload, dict):
         rows_payload = payload.get("rows")
@@ -329,11 +299,14 @@ def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
     for item in rows_payload:
         if not isinstance(item, dict):
             return None
-        question = str(item.get("question", "") or "").strip()
-        answer = str(item.get("answer", "") or "").strip()
-        reason = str(item.get("reason", "") or "").strip()
+        question = _required_text_field(item.get("question"))
+        answer = _required_text_field(item.get("answer"))
+        reason_value = _required_text_field(item.get("reason"))
+        if question is None or answer is None or reason_value is None:
+            return None
+        reason = reason_value.strip()
         probability = _parse_probability_number(item.get("probability"))
-        if probability is None or not reason:
+        if probability is None or not reason or not _is_letter_answer(answer):
             return None
         rows.append(
             AIResponseRow(
@@ -344,6 +317,18 @@ def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
             )
         )
     return rows
+
+
+def _required_text_field(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if not value.strip():
+        return None
+    return value
+
+
+def _is_letter_answer(value: str) -> bool:
+    return _ANSWER_FIELD_RE.match(value) is not None
 
 
 def _parse_probability_number(value: Any) -> float | None:
@@ -399,6 +384,8 @@ class GeminiClientAdapter:
         try:
             contents: list[Any] = []
             for message in request.messages:
+                if message.role is MessageRole.SYSTEM:
+                    continue
                 text = message.text.strip()
                 if not text:
                     continue
@@ -415,8 +402,13 @@ class GeminiClientAdapter:
                     contents.append(uploaded)
 
             config_kwargs: dict[str, Any] = {
-                "response_mime_type": "application/json",
-                "response_schema": _GEMINI_STRUCTURED_ROWS_SCHEMA,
+                "tools": [_gemini_structured_tool(types)],
+                "tool_config": types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(
+                        mode="ANY",
+                        allowed_function_names=[_STRUCTURED_TOOL_NAME],
+                    )
+                ),
             }
             if request.system_prompt.strip():
                 config_kwargs["system_instruction"] = request.system_prompt.strip()
@@ -432,12 +424,24 @@ class GeminiClientAdapter:
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
-        if structured_rows is None and text is None:
+        if structured_rows is None:
             return None, AIError(
-                kind=AIErrorKind.UNKNOWN,
-                message=f"{request.provider.value} returned empty response text.",
+                kind=AIErrorKind.VALIDATION,
+                message=f"{request.provider.value} did not return structured tool rows.",
             )
         return AIResponse(text=text or "", rows=structured_rows), None
+
+
+def _gemini_structured_tool(types: Any) -> Any:
+    return types.Tool(
+        functionDeclarations=[
+            types.FunctionDeclaration(
+                name=_STRUCTURED_TOOL_NAME,
+                description="Return extracted LEK analysis rows in strict structured format.",
+                parametersJsonSchema=_STRUCTURED_ROWS_SCHEMA,
+            )
+        ]
+    )
 
 
 def _gemini_role(role: MessageRole) -> str:
@@ -465,25 +469,15 @@ def _extract_gemini_text(response: Any) -> str | None:
 
 
 def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None:
-    parsed = _parse_json_value(_read_field(response, "parsed"))
-    rows = _rows_from_payload(parsed)
-    if rows is not None:
-        return rows
-
-    direct_text = _as_nonempty_text(_read_field(response, "text"))
-    parsed_from_text = _parse_json_value(direct_text)
-    rows = _rows_from_payload(parsed_from_text)
-    if rows is not None:
-        return rows
-
     candidates = _as_sequence(_read_field(response, "candidates"))
     for candidate in candidates:
         content = _read_field(candidate, "content")
         parts = _as_sequence(_read_field(content, "parts"))
         for part in parts:
-            part_text = _as_nonempty_text(_read_field(part, "text"))
-            parsed_part = _parse_json_value(part_text)
-            rows = _rows_from_payload(parsed_part)
+            function_call = _read_field(part, "function_call")
+            if function_call is None:
+                function_call = _read_field(part, "functionCall")
+            rows = _extract_rows_from_tool_call(function_call)
             if rows is not None:
                 return rows
     return None
@@ -514,17 +508,24 @@ class ClaudeClientAdapter:
                 system=request.system_prompt.strip(),
                 max_tokens=2048,
                 messages=messages,
+                tools=[_ANTHROPIC_STRUCTURED_TOOL],
+                tool_choice={
+                    "type": "tool",
+                    "name": _STRUCTURED_TOOL_NAME,
+                    "disable_parallel_tool_use": True,
+                },
             )
+            structured_rows = _extract_claude_structured_rows(response)
             text = _extract_claude_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
-        if text is None:
+        if structured_rows is None:
             return None, AIError(
-                kind=AIErrorKind.UNKNOWN,
-                message=f"{request.provider.value} returned empty response text.",
+                kind=AIErrorKind.VALIDATION,
+                message=f"{request.provider.value} did not return structured tool rows.",
             )
-        return AIResponse(text=text), None
+        return AIResponse(text=text or "", rows=structured_rows), None
 
 
 def _build_claude_messages(
@@ -582,6 +583,14 @@ def _extract_claude_text(response: Any) -> str | None:
     if not chunks:
         return None
     return "\n".join(chunks)
+
+
+def _extract_claude_structured_rows(response: Any) -> list[AIResponseRow] | None:
+    for item in _as_sequence(_read_field(response, "content")):
+        rows = _extract_rows_from_tool_call(item)
+        if rows is not None:
+            return rows
+    return None
 
 
 class MultiProviderAIClientAdapter:

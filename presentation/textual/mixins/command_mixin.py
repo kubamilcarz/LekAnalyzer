@@ -15,21 +15,21 @@ from presentation.textual.screens import build_saved_command_map
 
 class CommandMixin:
     async def _submit(self) -> None:
-        value = self._input().text.strip()
-        if not value:
+        raw_value = self._input().text
+        if not raw_value.strip():
             self._set_hint("Type command (/home /saved /gpt ...) or paste provider payload.")
             return
 
-        self._append_history(value)
+        self._append_history(raw_value)
         self._input().text = ""
         self.history_index = None
         self.history_draft = ""
         self._refresh_suggestions("")
-        if self._is_command(value):
-            command = self._resolve_command(value)
+        if self._is_command(raw_value):
+            command = self._resolve_command(raw_value)
             await self._execute_command(command)
         else:
-            await self._handle_provider_payload(value)
+            await self._handle_provider_payload(raw_value)
 
     def _is_command(self, raw_value: str) -> bool:
         if "\n" in raw_value:
@@ -45,9 +45,7 @@ class CommandMixin:
 
         if self.mode in {"provider", "provider_result"}:
             extraction = self.use_cases.extract_payload(raw_text=line, cwd=Path.cwd())
-            if (
-                extraction.pdf_paths or extraction.invalid_pdf_references
-            ) and not extraction.text_payload:
+            if extraction.pdf_paths or extraction.invalid_pdf_references:
                 return False
         return True
 

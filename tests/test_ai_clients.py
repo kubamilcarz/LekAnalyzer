@@ -3,6 +3,7 @@ from __future__ import annotations
 from domain import AIResponseRow
 from infrastructure.ai_clients import (
     _OPENAI_STRUCTURED_TOOL_NAME,
+    _extract_claude_structured_rows,
     _extract_gemini_structured_rows,
     _extract_openai_tool_rows,
     _rows_from_payload,
@@ -21,7 +22,7 @@ def test_extract_openai_tool_rows_from_direct_function_call() -> None:
             _Obj(
                 type="function_call",
                 name=_OPENAI_STRUCTURED_TOOL_NAME,
-                arguments='{"rows":[{"question":"Q1","answer":"A","probability":87.5,"reason":"Clinical rationale"}]}',
+                arguments='{"rows":[{"question":"Q1","answer":"A. Option A","probability":87.5,"reason":"Clinical rationale"}]}',
             )
         ]
     )
@@ -31,7 +32,7 @@ def test_extract_openai_tool_rows_from_direct_function_call() -> None:
     assert rows == [
         AIResponseRow(
             question="Q1",
-            answer="A",
+            answer="A. Option A",
             probability=87.5,
             reason="Clinical rationale",
         )
@@ -49,7 +50,7 @@ def test_extract_openai_tool_rows_from_nested_function_payload() -> None:
                             "rows": [
                                 {
                                     "question": "Q2",
-                                    "answer": "B",
+                                    "answer": "B. Option B",
                                     "probability": 55,
                                     "reason": "Short reason",
                                 }
@@ -66,7 +67,7 @@ def test_extract_openai_tool_rows_from_nested_function_payload() -> None:
     assert rows == [
         AIResponseRow(
             question="Q2",
-            answer="B",
+            answer="B. Option B",
             probability=55.0,
             reason="Short reason",
         )
@@ -79,7 +80,7 @@ def test_extract_openai_tool_rows_returns_none_for_invalid_payload() -> None:
             _Obj(
                 type="function_call",
                 name=_OPENAI_STRUCTURED_TOOL_NAME,
-                arguments='{"rows":[{"question":"Q1","answer":"A","probability":101,"reason":"oops"}]}',
+                arguments='{"rows":[{"question":"Q1","answer":"A. Option A","probability":101,"reason":"oops"}]}',
             )
         ]
     )
@@ -92,7 +93,7 @@ def test_rows_from_payload_supports_wrapped_rows_structure() -> None:
         "rows": [
             {
                 "question": "Q3",
-                "answer": "C",
+                "answer": "C. Option C",
                 "probability": 42.5,
                 "reason": "Reason text",
             }
@@ -102,24 +103,40 @@ def test_rows_from_payload_supports_wrapped_rows_structure() -> None:
     rows = _rows_from_payload(payload)
 
     assert rows == [
-        AIResponseRow(question="Q3", answer="C", probability=42.5, reason="Reason text")
+        AIResponseRow(
+            question="Q3",
+            answer="C. Option C",
+            probability=42.5,
+            reason="Reason text",
+        )
     ]
 
 
-def test_extract_gemini_structured_rows_prefers_response_parsed() -> None:
+def test_extract_gemini_structured_rows_from_function_call_args() -> None:
     response = _Obj(
-        parsed={
-            "rows": [
-                {
-                    "question": "Q4",
-                    "answer": "D",
-                    "probability": 88,
-                    "reason": "Parsed response",
-                }
-            ]
-        },
-        text="",
-        candidates=[],
+        candidates=[
+            _Obj(
+                content=_Obj(
+                    parts=[
+                        _Obj(
+                            function_call=_Obj(
+                                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                                args={
+                                    "rows": [
+                                        {
+                                            "question": "Q4",
+                                            "answer": "D. Option D",
+                                            "probability": 88,
+                                            "reason": "From function call",
+                                        }
+                                    ]
+                                },
+                            )
+                        )
+                    ]
+                )
+            )
+        ]
     )
 
     rows = _extract_gemini_structured_rows(response)
@@ -127,46 +144,60 @@ def test_extract_gemini_structured_rows_prefers_response_parsed() -> None:
     assert rows == [
         AIResponseRow(
             question="Q4",
-            answer="D",
+            answer="D. Option D",
             probability=88.0,
-            reason="Parsed response",
+            reason="From function call",
         )
     ]
 
 
-def test_extract_gemini_structured_rows_falls_back_to_text_json() -> None:
+def test_extract_gemini_structured_rows_returns_none_without_function_call() -> None:
+    response = _Obj(candidates=[_Obj(content=_Obj(parts=[_Obj(text='{"rows":[]}')]))])
+
+    assert _extract_gemini_structured_rows(response) is None
+
+
+def test_extract_claude_structured_rows_from_tool_use_block() -> None:
     response = _Obj(
-        parsed=None,
-        text='{"rows":[{"question":"Q5","answer":"A","probability":72.25,"reason":"From text"}]}',
-        candidates=[],
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q6",
+                            "answer": "B. Option B",
+                            "probability": 64.5,
+                            "reason": "Anthropic tool rationale",
+                        }
+                    ]
+                },
+            )
+        ]
     )
 
-    rows = _extract_gemini_structured_rows(response)
+    rows = _extract_claude_structured_rows(response)
 
     assert rows == [
         AIResponseRow(
-            question="Q5",
-            answer="A",
-            probability=72.25,
-            reason="From text",
+            question="Q6",
+            answer="B. Option B",
+            probability=64.5,
+            reason="Anthropic tool rationale",
         )
     ]
 
 
-def test_extract_gemini_structured_rows_returns_none_for_invalid_rows() -> None:
+def test_extract_openai_tool_rows_rejects_answer_without_letter_prefix() -> None:
     response = _Obj(
-        parsed={
-            "rows": [
-                {
-                    "question": "Q6",
-                    "answer": "B",
-                    "probability": 101,
-                    "reason": "Invalid probability",
-                }
-            ]
-        },
-        text="",
-        candidates=[],
+        output=[
+            _Obj(
+                type="function_call",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                arguments='{"rows":[{"question":"Q7","answer":"Option only","probability":73,"reason":"Rationale"}]}',
+            )
+        ]
     )
 
-    assert _extract_gemini_structured_rows(response) is None
+    assert _extract_openai_tool_rows(response) is None

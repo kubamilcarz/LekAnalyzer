@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-import json
 from pathlib import Path
+import re
 from typing import Union
+from urllib.parse import unquote, urlparse
 
 from application.ports import (
     AIClientPort,
@@ -30,21 +31,29 @@ from domain import (
 _JSON_ROWS_INSTRUCTION = """\
 You must return only valid JSON.
 Output schema:
-[
-  {
-    "question": "<question>",
-    "answer": "<single best answer>",
-    "probability": <float 0-100>,
-    "reason": "<concise medical rationale>"
-  }
-]
+{
+  "rows": [
+    {
+      "question": "<question>",
+      "answer": "<single best answer>",
+      "probability": <float 0-100>,
+      "reason": "<concise medical rationale>"
+    }
+  ]
+}
 Rules:
-- Return a JSON array only. No markdown, no explanations.
+- Return a JSON object only. No markdown, no explanations.
+- Top-level key must be exactly: rows.
 - Each row must include exactly: question, answer, probability, reason.
+- question must be copied verbatim, word-for-word from the input question text.
+- answer must be copied verbatim from input options and must always be in format: LETTER. Answer.
+- Allowed LETTER values: A, B, C, D.
+- If exact verbatim copy is not possible for question or answer, skip that row.
 - probability must be a JSON number (float allowed) in range 0 to 100.
 - reason must be a short clinical justification written in Polish.
-- If there are no valid rows, return [].
+- If there are no valid rows, return {"rows":[]}.
 """.strip()
+_ANSWER_FIELD_RE = re.compile(r"^[A-D]\.\s.+$")
 
 
 @dataclass(frozen=True)
@@ -105,10 +114,15 @@ class LekAnalyzerUseCases:
         pdf_paths = extraction.pdf_paths
         invalid_pdf_references = extraction.invalid_pdf_references
 
-        if not text_payload and not pdf_paths and not invalid_pdf_references:
+        has_raw_text = bool(text_payload.strip())
+        if not has_raw_text and not pdf_paths and not invalid_pdf_references:
             return "Payload is empty. Paste text or PDF file path(s)."
 
-        if invalid_pdf_references and not text_payload and not pdf_paths:
+        if (
+            invalid_pdf_references
+            and not pdf_paths
+            and not _contains_non_pdf_text(text_payload)
+        ):
             return f"Invalid PDF reference(s): {', '.join(invalid_pdf_references[:2])}"
 
         return None
@@ -171,7 +185,7 @@ class LekAnalyzerUseCases:
                 + ", ".join(failure.original_path.name for failure in upload_failures)
             )
 
-        if not text_payload and not uploads:
+        if not text_payload.strip() and not uploads:
             return AnalysisRunError(
                 message="No analyzable content. Add text payload or provide at least one valid PDF."
             )
@@ -189,12 +203,18 @@ class LekAnalyzerUseCases:
         if response is None:
             return AnalysisRunError(message=f"{provider.value} API returned no response.")
 
-        try:
-            rows = _rows_from_response(response)
-        except ValueError as exc:
+        if response.rows is None:
             return AnalysisRunError(
-                message=f"{provider.value} response parsing failed: {exc}"
+                message=(
+                    f"{provider.value} response parsing failed: "
+                    "provider did not return structured rows"
+                )
             )
+
+        try:
+            rows = _rows_from_structured_response(response.rows)
+        except ValueError as exc:
+            return AnalysisRunError(message=f"{provider.value} response parsing failed: {exc}")
         if not rows:
             return AnalysisRunError(
                 message=f"{provider.value} returned no rows. Refine payload and retry."
@@ -220,12 +240,6 @@ def _build_ai_request(
     text_payload: str,
     uploads: list[UploadedPDF],
 ) -> AIRequest:
-    user_text = text_payload.strip()
-    if not user_text:
-        user_text = (
-            "Analyze attached files and output rows following the required JSON schema."
-        )
-
     attachment_context = attachment_prompt if uploads else ""
     merged_system_prompt = "\n\n".join(
         part for part in [system_prompt, _JSON_ROWS_INSTRUCTION, attachment_context] if part
@@ -233,28 +247,47 @@ def _build_ai_request(
     return AIRequest(
         provider=provider,
         system_prompt=merged_system_prompt,
-        messages=[AIMessage(role=MessageRole.USER, text=user_text)],
+        messages=[AIMessage(role=MessageRole.USER, text=text_payload)],
         file_paths=[upload.staged_path for upload in uploads],
     )
 
 
-def _rows_from_response(response: AIResponse) -> list[AnalysisRow]:
-    if response.rows is not None:
-        return _rows_from_structured_response(response.rows)
-    return _rows_from_response_text(response.text)
+def _contains_non_pdf_text(raw_text: str) -> bool:
+    for line in raw_text.splitlines():
+        if not line.strip():
+            continue
+        if not _looks_like_pdf_reference(line):
+            return True
+    return False
+
+
+def _looks_like_pdf_reference(line: str) -> bool:
+    value = line.strip().strip("\"'")
+    if not value:
+        return False
+
+    lowered = value.lower()
+    if lowered.startswith("file://"):
+        parsed = urlparse(value)
+        return unquote(parsed.path or "").lower().endswith(".pdf")
+    return lowered.endswith(".pdf")
 
 
 def _rows_from_structured_response(rows: list[AIResponseRow]) -> list[AnalysisRow]:
     result: list[AnalysisRow] = []
     for index, item in enumerate(rows, start=1):
-        question = str(item.question or "").strip()
-        answer = str(item.answer or "").strip()
+        question = str(item.question or "")
+        answer = str(item.answer or "")
         reason = str(item.reason or "").strip()
+        if not question.strip():
+            raise ValueError(f"row #{index} question is missing")
+        if not _is_letter_answer(answer):
+            raise ValueError(
+                f"row #{index} answer must be in format 'LETTER. Answer' with letter A-D"
+            )
         if not reason:
             raise ValueError(f"row #{index} reason is missing")
         probability = _normalize_probability(item.probability)
-        if not question and not answer:
-            continue
         result.append(
             AnalysisRow(
                 question=question,
@@ -264,65 +297,6 @@ def _rows_from_structured_response(rows: list[AIResponseRow]) -> list[AnalysisRo
             )
         )
     return result
-
-
-def _rows_from_response_text(text: str) -> list[AnalysisRow]:
-    payload = _extract_json_payload(text)
-    parsed = json.loads(payload)
-    if isinstance(parsed, dict):
-        rows = parsed.get("rows")
-    else:
-        rows = parsed
-    if not isinstance(rows, list):
-        raise ValueError("expected a JSON array of rows")
-
-    result: list[AnalysisRow] = []
-    for index, item in enumerate(rows, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"row #{index} must be an object")
-        question = str(item.get("question", "") or "").strip()
-        answer = str(item.get("answer", "") or "").strip()
-        reason = str(item.get("reason", "") or "").strip()
-        if not reason:
-            raise ValueError(f"row #{index} reason is missing")
-        probability = _normalize_probability(item.get("probability"))
-        if not question and not answer:
-            continue
-        result.append(
-            AnalysisRow(
-                question=question,
-                answer=answer,
-                probability=probability,
-                reason=reason,
-            )
-        )
-    return result
-
-
-def _extract_json_payload(raw_text: str) -> str:
-    text = raw_text.strip()
-    if not text:
-        raise ValueError("empty response")
-
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-
-    list_start = text.find("[")
-    list_end = text.rfind("]")
-    if list_start != -1 and list_end != -1 and list_start < list_end:
-        return text[list_start : list_end + 1]
-
-    object_start = text.find("{")
-    object_end = text.rfind("}")
-    if object_start != -1 and object_end != -1 and object_start < object_end:
-        return text[object_start : object_end + 1]
-
-    raise ValueError("response did not contain JSON")
 
 
 def _normalize_probability(value: object) -> str:
@@ -348,6 +322,10 @@ def _format_probability(value: float) -> str:
         return f"{int(value)}%"
     formatted = f"{value:.2f}".rstrip("0").rstrip(".")
     return f"{formatted}%"
+
+
+def _is_letter_answer(value: str) -> bool:
+    return _ANSWER_FIELD_RE.match(value) is not None
 
 
 class SystemClock:

@@ -24,6 +24,10 @@ def _candidate_pdf_path(line: str, cwd: Path) -> Path | None:
     if not value:
         return None
 
+    lowered = value.lower()
+    if not lowered.startswith("file://") and ".pdf" not in lowered:
+        return None
+
     candidates: list[Path] = []
     uri_path = _path_from_file_uri(value)
     if uri_path is not None:
@@ -39,12 +43,15 @@ def _candidate_pdf_path(line: str, cwd: Path) -> Path | None:
         pass
 
     for candidate in candidates:
-        path = candidate.expanduser()
-        if not path.is_absolute():
-            path = cwd / path
-        resolved = path.resolve(strict=False)
-        if resolved.is_file() and resolved.suffix.lower() == ".pdf":
-            return resolved
+        try:
+            path = candidate.expanduser()
+            if not path.is_absolute():
+                path = cwd / path
+            resolved = path.resolve(strict=False)
+            if resolved.is_file() and resolved.suffix.lower() == ".pdf":
+                return resolved
+        except OSError:
+            continue
     return None
 
 
@@ -70,7 +77,6 @@ def _looks_like_pdf_reference(line: str) -> bool:
 
 class LocalProviderInputAdapter:
     def extract(self, raw_text: str, cwd: Path) -> PayloadExtractionResult:
-        text_lines: list[str] = []
         pdf_paths: list[Path] = []
         invalid_pdf_references: list[str] = []
         seen: set[str] = set()
@@ -80,9 +86,6 @@ class LocalProviderInputAdapter:
             if maybe_pdf is None:
                 if _looks_like_pdf_reference(line):
                     invalid_pdf_references.append(line.strip())
-                    continue
-                if line.strip():
-                    text_lines.append(line)
                 continue
 
             marker = str(maybe_pdf)
@@ -91,7 +94,7 @@ class LocalProviderInputAdapter:
                 pdf_paths.append(maybe_pdf)
 
         return PayloadExtractionResult(
-            text_payload="\n".join(text_lines).strip(),
+            text_payload=raw_text,
             pdf_paths=pdf_paths,
             invalid_pdf_references=invalid_pdf_references,
         )
