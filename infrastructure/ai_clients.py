@@ -7,7 +7,7 @@ from typing import Any
 
 from domain import AIError, AIErrorKind, AIMessage, AIRequest, AIResponse, MessageRole, Provider
 
-_DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
+_DEFAULT_OPENAI_MODEL = "gpt-5.4-pro-2026-03-05"
 _DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _DEFAULT_CLAUDE_MODEL = "claude-3-7-sonnet-latest"
 

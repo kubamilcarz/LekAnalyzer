@@ -20,7 +20,7 @@ from presentation.textual.state import AppState
 from presentation.textual.styles import APP_CSS
 
 
-def _load_system_prompt(path: Path = Path("prompts/system_prompt_pl.txt")) -> str:
+def _load_prompt(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -47,7 +47,8 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
         payload_adapter = LocalProviderInputAdapter()
         self.use_cases = LekAnalyzerUseCases(
             ai_client=MultiProviderAIClientAdapter(),
-            system_prompt=_load_system_prompt(),
+            system_prompt=_load_prompt(Path("prompts/system_prompt_pl.txt")),
+            attachment_prompt=_load_prompt(Path("prompts/attachment_prompt_pl.txt")),
             payload_extractor=payload_adapter,
             upload_stager=payload_adapter,
             repository=CsvSavedRunsRepository(),

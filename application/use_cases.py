@@ -26,18 +26,21 @@ from domain import (
 )
 
 _JSON_ROWS_INSTRUCTION = """\
-You must return only JSON.
+You must return only valid JSON.
 Output schema:
 [
   {
     "question": "<question>",
     "answer": "<single best answer>",
-    "probability": "<0-100%>"
+    "probability": <float 0-100>,
+    "reason": "<concise medical rationale>"
   }
 ]
 Rules:
 - Return a JSON array only. No markdown, no explanations.
-- probability must be a percentage string like "73%".
+- Each row must include exactly: question, answer, probability, reason.
+- probability must be a JSON number (float allowed) in range 0 to 100.
+- reason must be a short clinical justification.
 - If there are no valid rows, return [].
 """.strip()
 
@@ -66,6 +69,7 @@ class LekAnalyzerUseCases:
         *,
         ai_client: AIClientPort,
         system_prompt: str,
+        attachment_prompt: str = "",
         payload_extractor: PayloadExtractorPort,
         upload_stager: UploadStagerPort,
         repository: SavedRunsRepositoryPort,
@@ -73,6 +77,7 @@ class LekAnalyzerUseCases:
     ) -> None:
         self._ai_client = ai_client
         self._system_prompt = system_prompt.strip()
+        self._attachment_prompt = attachment_prompt.strip()
         self._payload_extractor = payload_extractor
         self._upload_stager = upload_stager
         self._repository = repository
@@ -172,6 +177,7 @@ class LekAnalyzerUseCases:
         request = _build_ai_request(
             provider=provider,
             system_prompt=self._system_prompt,
+            attachment_prompt=self._attachment_prompt,
             text_payload=text_payload,
             uploads=uploads,
         )
@@ -208,6 +214,7 @@ def _build_ai_request(
     *,
     provider: Provider,
     system_prompt: str,
+    attachment_prompt: str,
     text_payload: str,
     uploads: list[UploadedPDF],
 ) -> AIRequest:
@@ -217,8 +224,9 @@ def _build_ai_request(
             "Analyze attached files and output rows following the required JSON schema."
         )
 
+    attachment_context = attachment_prompt if uploads else ""
     merged_system_prompt = "\n\n".join(
-        part for part in [system_prompt, _JSON_ROWS_INSTRUCTION] if part
+        part for part in [system_prompt, _JSON_ROWS_INSTRUCTION, attachment_context] if part
     )
     return AIRequest(
         provider=provider,

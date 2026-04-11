@@ -26,6 +26,7 @@ Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or 
 ## Prompt Storage
 
 - LEK system prompt (PL): `prompts/system_prompt_pl.txt`
+- Attachment-aware prompt (PL, PDF/DOC/DOCX context): `prompts/attachment_prompt_pl.txt`
 
 ## Environment Variables
 

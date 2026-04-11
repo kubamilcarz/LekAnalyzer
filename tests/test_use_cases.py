@@ -18,7 +18,14 @@ class _FakeAIClient:
     def __init__(self) -> None:
         self.last_request: AIRequest | None = None
         self.next_response_text = json.dumps(
-            [{"question": "Question 1", "answer": "A", "probability": "77%"}]
+            [
+                {
+                    "question": "Question 1",
+                    "answer": "A",
+                    "probability": "77%",
+                    "reason": "Most likely based on guideline criteria.",
+                }
+            ]
         )
         self.next_error: AIError | None = None
 
@@ -35,6 +42,7 @@ def _build_use_cases() -> tuple[LekAnalyzerUseCases, _FakeAIClient]:
     use_cases = LekAnalyzerUseCases(
         ai_client=client,
         system_prompt="System prompt",
+        attachment_prompt="Attachment prompt",
         payload_extractor=payload_adapter,
         upload_stager=payload_adapter,
         repository=CsvSavedRunsRepository(),
@@ -88,6 +96,27 @@ def test_run_provider_payload_supports_file_only_input(tmp_path: Path) -> None:
     assert client.last_request is not None
     assert client.last_request.file_paths
     assert client.last_request.messages[0].text.startswith("Analyze attached files")
+    assert "Attachment prompt" in client.last_request.system_prompt
+
+
+def test_run_provider_payload_uses_strict_json_contract_without_uploads(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert client.last_request is not None
+    prompt = client.last_request.system_prompt
+    assert "System prompt" in prompt
+    assert '"reason"' in prompt
+    assert "probability must be a JSON number" in prompt
+    assert "Attachment prompt" not in prompt
 
 
 def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> None:
