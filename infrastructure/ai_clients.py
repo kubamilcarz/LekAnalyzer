@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import os
 from pathlib import Path
@@ -22,6 +21,9 @@ _DEFAULT_OPENAI_MODEL = "gpt-5.4-2026-03-05"
 _DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 _DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6"
 _DEFAULT_CLAUDE_MAX_TOKENS = 8192
+_CLAUDE_MAX_TOKENS_RECOVERY_PASSES = 2
+_CLAUDE_MAX_TOKENS_RECOVERY_CAP = 32768
+_CLAUDE_FILES_API_BETA = "files-api-2025-04-14"
 _STRUCTURED_TOOL_NAME = "submit_analysis_rows"
 _OPENAI_STRUCTURED_TOOL_NAME = _STRUCTURED_TOOL_NAME
 _CLAUDE_MEDIA_TYPES = {
@@ -336,11 +338,17 @@ def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
 
 def _rows_from_payload_with_error(payload: Any) -> tuple[list[AIResponseRow] | None, str | None]:
     if isinstance(payload, dict):
-        rows_payload = payload.get("rows")
+        if "rows" in payload:
+            rows_payload = payload.get("rows")
+        elif _looks_like_row_object(payload):
+            rows_payload = [payload]
+        else:
+            rows_payload = None
     elif isinstance(payload, list):
         rows_payload = payload
     else:
         return None, "payload must be an object with 'rows' or a rows list"
+    rows_payload = _coerce_rows_payload(rows_payload)
     if not isinstance(rows_payload, list):
         return None, "payload 'rows' must be a list"
 
@@ -374,6 +382,39 @@ def _rows_from_payload_with_error(payload: Any) -> tuple[list[AIResponseRow] | N
             )
         )
     return rows, None
+
+
+def _looks_like_row_object(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    required_keys = {"question", "answer", "probability", "reason"}
+    return required_keys.issubset(value.keys())
+
+
+def _coerce_rows_payload(value: Any) -> Any:
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, dict):
+        return value
+
+    if _looks_like_row_object(value):
+        return [value]
+
+    row_items: list[dict[str, Any]] = []
+    numeric_items: list[tuple[int, dict[str, Any]]] = []
+    saw_numeric_key = False
+    for key, item in value.items():
+        if not isinstance(item, dict) or not _looks_like_row_object(item):
+            return value
+        if isinstance(key, str) and key.isdigit():
+            saw_numeric_key = True
+            numeric_items.append((int(key), item))
+            continue
+        row_items.append(item)
+
+    if saw_numeric_key:
+        row_items.extend(item for _, item in sorted(numeric_items, key=lambda pair: pair[0]))
+    return row_items
 
 
 def _required_text_field(value: Any) -> str | None:
@@ -655,20 +696,29 @@ class ClaudeClientAdapter:
         max_tokens = _resolve_max_tokens(self._max_tokens_env, _DEFAULT_CLAUDE_MAX_TOKENS)
         client = Anthropic(api_key=api_key)
         try:
-            messages = _build_claude_messages(request.messages, request.file_paths)
-            response = client.messages.create(
+            file_ids = _upload_claude_file_ids(client=client, file_paths=request.file_paths)
+            messages = _build_claude_messages(request.messages, file_ids)
+            response = _create_claude_message(
+                client=client,
                 model=model,
-                system=request.system_prompt.strip(),
+                system_prompt=request.system_prompt.strip(),
                 max_tokens=max_tokens,
                 messages=messages,
-                tools=[_ANTHROPIC_STRUCTURED_TOOL],
-                tool_choice={
-                    "type": "tool",
-                    "name": _STRUCTURED_TOOL_NAME,
-                    "disable_parallel_tool_use": True,
-                },
+                use_files_beta=bool(file_ids),
             )
             structured_rows, parse_error = _extract_claude_structured_rows(response)
+            stop_reason = _as_nonempty_text(_read_field(response, "stop_reason"))
+            if structured_rows is None and stop_reason == "max_tokens":
+                response, structured_rows, parse_error = _retry_claude_on_max_tokens(
+                    client=client,
+                    model=model,
+                    system_prompt=request.system_prompt.strip(),
+                    base_messages=request.messages,
+                    file_ids=file_ids,
+                    initial_response=response,
+                    initial_parse_error=parse_error,
+                    initial_max_tokens=max_tokens,
+                )
             text = _extract_claude_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
@@ -686,8 +736,79 @@ class ClaudeClientAdapter:
         return AIResponse(text=text or "", rows=structured_rows), None
 
 
+def _next_claude_retry_max_tokens(current: int) -> int:
+    base = max(1024, current)
+    grown = max(base + 1024, base * 2)
+    return min(grown, _CLAUDE_MAX_TOKENS_RECOVERY_CAP)
+
+
+def _build_claude_max_tokens_retry_instruction(*, parse_error: str | None, attempt: int) -> str:
+    parse_note = ""
+    if parse_error:
+        parse_note = f" Previous parse issue: {parse_error}."
+    return (
+        "Previous response was cut off by max token limit. "
+        f"Retry attempt {attempt}. Re-run extraction for the full input and call tool "
+        "submit_analysis_rows with strict payload format {\"rows\":[...]}."
+        " Keep each reason concise (max 140 chars)."
+        ' If there are no valid rows, return {"rows":[]}. '
+        f"{parse_note}".strip()
+    )
+
+
+def _retry_claude_on_max_tokens(
+    *,
+    client: Any,
+    model: str,
+    system_prompt: str,
+    base_messages: list[AIMessage],
+    file_ids: list[str],
+    initial_response: Any,
+    initial_parse_error: str | None,
+    initial_max_tokens: int,
+    create_message: Any | None = None,
+) -> tuple[Any, list[AIResponseRow] | None, str | None]:
+    response = initial_response
+    parse_error = initial_parse_error
+    max_tokens = max(1024, initial_max_tokens)
+    create = create_message or _create_claude_message
+
+    for attempt in range(1, _CLAUDE_MAX_TOKENS_RECOVERY_PASSES + 1):
+        assistant_text = _extract_claude_text(response)
+        retry_instruction = _build_claude_max_tokens_retry_instruction(
+            parse_error=parse_error,
+            attempt=attempt,
+        )
+
+        retry_messages = list(base_messages)
+        if assistant_text:
+            retry_messages.append(
+                AIMessage(role=MessageRole.ASSISTANT, text=assistant_text)
+            )
+        retry_messages.append(AIMessage(role=MessageRole.USER, text=retry_instruction))
+
+        max_tokens = _next_claude_retry_max_tokens(max_tokens)
+        response = create(
+            client=client,
+            model=model,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            messages=_build_claude_messages(retry_messages, file_ids),
+            use_files_beta=bool(file_ids),
+        )
+        rows, parse_error = _extract_claude_structured_rows(response)
+        if rows is not None:
+            return response, rows, None
+
+        stop_reason = _as_nonempty_text(_read_field(response, "stop_reason"))
+        if stop_reason != "max_tokens":
+            return response, None, parse_error
+
+    return response, None, parse_error
+
+
 def _build_claude_messages(
-    messages: list[AIMessage], file_paths: list[Path]
+    messages: list[AIMessage], file_ids: list[str]
 ) -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     for message in messages:
@@ -704,20 +825,16 @@ def _build_claude_messages(
         )
 
     document_blocks: list[dict[str, Any]] = []
-    for path in file_paths:
-        if not path.exists():
+    for file_id in file_ids:
+        normalized_file_id = _as_nonempty_text(file_id)
+        if normalized_file_id is None:
             continue
-        media_type = _claude_media_type_for_path(path)
-        if media_type is None:
-            continue
-        payload_bytes = path.read_bytes()
         document_blocks.append(
             {
                 "type": "document",
                 "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": base64.b64encode(payload_bytes).decode("utf-8"),
+                    "type": "file",
+                    "file_id": normalized_file_id,
                 },
             }
         )
@@ -731,6 +848,182 @@ def _build_claude_messages(
     if payload:
         return payload
     return [{"role": "user", "content": [{"type": "text", "text": "Analyze the input."}]}]
+
+
+def _upload_claude_file_ids(*, client: Any, file_paths: list[Path]) -> list[str]:
+    file_ids: list[str] = []
+    for path in file_paths:
+        if not path.exists():
+            continue
+        media_type = _claude_media_type_for_path(path)
+        if media_type is None:
+            continue
+        uploaded = _upload_claude_file(client=client, file_path=path, media_type=media_type)
+        file_id = _claude_uploaded_file_id(uploaded)
+        if file_id is None:
+            continue
+        file_ids.append(file_id)
+    return file_ids
+
+
+def _upload_claude_file(*, client: Any, file_path: Path, media_type: str) -> Any:
+    del media_type  # Media type is validated via suffix filter before upload.
+    file_apis: list[Any] = []
+    direct_files_api = _read_field(client, "files")
+    if direct_files_api is not None:
+        file_apis.append(direct_files_api)
+    beta_files_api = _read_field(_read_field(client, "beta"), "files")
+    if beta_files_api is not None:
+        file_apis.append(beta_files_api)
+
+    if not file_apis:
+        raise RuntimeError("Anthropic client does not expose files API.")
+
+    last_error: Exception | None = None
+    with file_path.open("rb") as handle:
+        for file_api in file_apis:
+            for method_name in ("upload", "create"):
+                method = _read_field(file_api, method_name)
+                if not callable(method):
+                    continue
+                try:
+                    return _try_claude_file_upload_method(
+                        method=method,
+                        handle=handle,
+                        file_path=file_path,
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    continue
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Unable to upload attachment using Anthropic file APIs.")
+
+
+def _try_claude_file_upload_method(*, method: Any, handle: Any, file_path: Path) -> Any:
+    candidates = [
+        {
+            "file": handle,
+            "purpose": "user_data",
+            "betas": [_CLAUDE_FILES_API_BETA],
+        },
+        {
+            "file": handle,
+            "purpose": "user_data",
+            "extra_headers": {"anthropic-beta": _CLAUDE_FILES_API_BETA},
+        },
+        {"file": handle, "purpose": "user_data"},
+        {"file": handle},
+        {
+            "file": str(file_path),
+            "purpose": "user_data",
+            "betas": [_CLAUDE_FILES_API_BETA],
+        },
+        {
+            "file": str(file_path),
+            "purpose": "user_data",
+            "extra_headers": {"anthropic-beta": _CLAUDE_FILES_API_BETA},
+        },
+        {"file": str(file_path), "purpose": "user_data"},
+        {"file": str(file_path)},
+        {
+            "path": str(file_path),
+            "purpose": "user_data",
+            "betas": [_CLAUDE_FILES_API_BETA],
+        },
+        {
+            "path": str(file_path),
+            "purpose": "user_data",
+            "extra_headers": {"anthropic-beta": _CLAUDE_FILES_API_BETA},
+        },
+        {"path": str(file_path), "purpose": "user_data"},
+        {"path": str(file_path)},
+    ]
+    last_error: Exception | None = None
+    for kwargs in candidates:
+        if kwargs.get("file") is handle and hasattr(handle, "seek"):
+            handle.seek(0)
+        try:
+            return method(**kwargs)
+        except Exception as exc:
+            last_error = exc
+            continue
+    if last_error is not None:
+        raise last_error
+    raise TypeError("Unsupported file upload method signature.")
+
+
+def _create_claude_message(
+    *,
+    client: Any,
+    model: str,
+    system_prompt: str,
+    max_tokens: int,
+    messages: list[dict[str, Any]],
+    use_files_beta: bool,
+) -> Any:
+    request_kwargs: dict[str, Any] = {
+        "model": model,
+        "system": system_prompt,
+        "max_tokens": max_tokens,
+        "messages": messages,
+        "tools": [_ANTHROPIC_STRUCTURED_TOOL],
+        "tool_choice": {
+            "type": "tool",
+            "name": _STRUCTURED_TOOL_NAME,
+            "disable_parallel_tool_use": True,
+        },
+    }
+
+    create_methods: list[Any] = []
+    beta_messages = _read_field(_read_field(client, "beta"), "messages")
+    beta_create = _read_field(beta_messages, "create")
+    if callable(beta_create):
+        create_methods.append(beta_create)
+    messages_api = _read_field(client, "messages")
+    regular_create = _read_field(messages_api, "create")
+    if callable(regular_create):
+        create_methods.append(regular_create)
+    if not create_methods:
+        raise RuntimeError("Anthropic client does not expose messages.create API.")
+
+    last_error: Exception | None = None
+    for create in create_methods:
+        if use_files_beta:
+            candidates = [
+                {**request_kwargs, "betas": [_CLAUDE_FILES_API_BETA]},
+                {
+                    **request_kwargs,
+                    "extra_headers": {"anthropic-beta": _CLAUDE_FILES_API_BETA},
+                },
+                request_kwargs,
+            ]
+        else:
+            candidates = [request_kwargs]
+        for candidate in candidates:
+            try:
+                return create(**candidate)
+            except Exception as exc:
+                last_error = exc
+                continue
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Unable to execute Anthropic messages.create call.")
+
+
+def _claude_uploaded_file_id(uploaded: Any) -> str | None:
+    direct_id = _as_nonempty_text(_read_field(uploaded, "id"))
+    if direct_id is not None:
+        return direct_id
+    alternate_id = _as_nonempty_text(_read_field(uploaded, "file_id"))
+    if alternate_id is not None:
+        return alternate_id
+    nested_file = _read_field(uploaded, "file")
+    nested_file_id = _as_nonempty_text(_read_field(nested_file, "id"))
+    if nested_file_id is not None:
+        return nested_file_id
+    return _as_nonempty_text(_read_field(nested_file, "file_id"))
 
 
 def _claude_media_type_for_path(path: Path) -> str | None:
@@ -753,6 +1046,7 @@ def _extract_claude_text(response: Any) -> str | None:
 def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] | None, str | None]:
     saw_target_tool = False
     collected_rows: list[AIResponseRow] = []
+    validation_errors: list[str] = []
     for item in _as_sequence(_read_field(response, "content")):
         if _tool_name(item) != _STRUCTURED_TOOL_NAME:
             continue
@@ -760,16 +1054,22 @@ def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] 
         arguments = _tool_arguments(item)
         payload = _parse_json_object(arguments)
         if payload is None:
-            return None, "required tool call returned non-JSON-object arguments"
+            validation_errors.append("required tool call returned non-JSON-object arguments")
+            continue
         normalized_payload = _normalize_claude_payload(payload)
         rows, row_error = _rows_from_payload_with_error(normalized_payload)
         if rows is None:
             detail = row_error or "unknown validation error"
-            return None, f"required tool call failed schema validation: {detail}"
+            validation_errors.append(f"required tool call failed schema validation: {detail}")
+            continue
         collected_rows.extend(rows)
 
     if saw_target_tool:
-        return collected_rows, None
+        if collected_rows:
+            return collected_rows, None
+        if validation_errors:
+            return None, validation_errors[-1]
+        return None, "required tool call returned zero rows"
     return None, f"required tool call '{_STRUCTURED_TOOL_NAME}' not found in response"
 
 

@@ -2,13 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from domain import AIResponseRow
+from domain import AIMessage, AIResponseRow, MessageRole
 from infrastructure.ai_clients import (
+    _CLAUDE_FILES_API_BETA,
     _OPENAI_STRUCTURED_TOOL_NAME,
+    _build_claude_max_tokens_retry_instruction,
     _build_claude_messages,
+    _create_claude_message,
     _extract_claude_structured_rows,
     _extract_gemini_structured_rows,
     _extract_openai_tool_rows,
+    _next_claude_retry_max_tokens,
+    _retry_claude_on_max_tokens,
+    _upload_claude_file_ids,
     _rows_from_payload,
 )
 
@@ -337,6 +343,84 @@ def test_extract_claude_structured_rows_reports_invalid_payload() -> None:
     assert error == "required tool call failed schema validation: row #1 answer must be in format 'LETTER. Answer'"
 
 
+def test_extract_claude_structured_rows_accepts_single_row_object_payload() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": {
+                        "question": "Q9",
+                        "answer": "A. Option A",
+                        "probability": 74,
+                        "reason": "Rationale",
+                    }
+                },
+            )
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert error is None
+    assert rows == [
+        AIResponseRow(
+            question="Q9",
+            answer="A. Option A",
+            probability=74.0,
+            reason="Rationale",
+        )
+    ]
+
+
+def test_extract_claude_structured_rows_skips_invalid_tool_block_when_later_block_is_valid() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Bad row",
+                            "answer": "invalid",
+                            "probability": 50,
+                            "reason": "bad",
+                        }
+                    ]
+                },
+            ),
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q10",
+                            "answer": "B. Option B",
+                            "probability": 82,
+                            "reason": "Rationale",
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert error is None
+    assert rows == [
+        AIResponseRow(
+            question="Q10",
+            answer="B. Option B",
+            probability=82.0,
+            reason="Rationale",
+        )
+    ]
+
+
 def test_extract_claude_structured_rows_normalizes_letter_only_answer_using_question_options() -> None:
     response = _Obj(
         content=[
@@ -370,27 +454,92 @@ def test_extract_claude_structured_rows_normalizes_letter_only_answer_using_ques
     ]
 
 
-def test_build_claude_messages_assigns_media_types_for_supported_attachments(
-    tmp_path: Path,
-) -> None:
-    pdf = tmp_path / "input.pdf"
-    pdf.write_bytes(b"%PDF-1.4 mock")
-    doc = tmp_path / "input.doc"
-    doc.write_bytes(b"DOC mock")
-    docx = tmp_path / "input.docx"
-    docx.write_bytes(b"PK mock")
-
-    payload = _build_claude_messages(messages=[], file_paths=[pdf, doc, docx])
+def test_build_claude_messages_uses_uploaded_file_ids() -> None:
+    payload = _build_claude_messages(
+        messages=[],
+        file_ids=["file_pdf", "file_doc", "file_docx"],
+    )
 
     assert len(payload) == 1
     assert payload[0]["role"] == "user"
     content = payload[0]["content"]
-    media_types = [item["source"]["media_type"] for item in content]
-    assert media_types == [
-        "application/pdf",
-        "application/msword",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ]
+    file_ids = [item["source"]["file_id"] for item in content]
+    source_types = [item["source"]["type"] for item in content]
+    assert file_ids == ["file_pdf", "file_doc", "file_docx"]
+    assert source_types == ["file", "file", "file"]
+
+
+class _ClaudeFilesUploadStub:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def upload(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append(kwargs)
+        index = len(self.calls)
+        return _Obj(id=f"file_{index}")
+
+
+class _ClaudeClientStub:
+    def __init__(self) -> None:
+        self.files = _ClaudeFilesUploadStub()
+
+
+class _ClaudeMessagesStub:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def create(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append(kwargs)
+        betas = kwargs.get("betas")
+        extra_headers = kwargs.get("extra_headers")
+        beta_enabled = (
+            isinstance(betas, list)
+            and _CLAUDE_FILES_API_BETA in betas
+            or isinstance(extra_headers, dict)
+            and extra_headers.get("anthropic-beta") == _CLAUDE_FILES_API_BETA
+        )
+        if not beta_enabled:
+            raise RuntimeError("files api beta not enabled")
+        return _Obj(content=[], stop_reason="end_turn")
+
+
+class _ClaudeMessageClientStub:
+    def __init__(self) -> None:
+        self.messages = _ClaudeMessagesStub()
+
+
+def test_upload_claude_file_ids_uploads_supported_existing_attachments(
+    tmp_path: Path,
+) -> None:
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+    unsupported = tmp_path / "note.txt"
+    unsupported.write_text("ignore me")
+    missing = tmp_path / "missing.docx"
+    client = _ClaudeClientStub()
+
+    file_ids = _upload_claude_file_ids(
+        client=client,
+        file_paths=[pdf, unsupported, missing],
+    )
+
+    assert file_ids == ["file_1"]
+    assert len(client.files.calls) == 1
+
+
+def test_create_claude_message_enables_files_beta_when_needed() -> None:
+    client = _ClaudeMessageClientStub()
+
+    _create_claude_message(
+        client=client,
+        model="claude-sonnet-4-6",
+        system_prompt="sys",
+        max_tokens=1024,
+        messages=[{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
+        use_files_beta=True,
+    )
+
+    assert len(client.messages.calls) >= 1
 
 
 def test_extract_openai_tool_rows_rejects_answer_without_letter_prefix() -> None:
@@ -428,3 +577,83 @@ def test_extract_openai_tool_rows_accepts_answer_with_letter_e() -> None:
             reason="Rationale",
         )
     ]
+
+
+def test_next_claude_retry_max_tokens_grows_and_caps() -> None:
+    assert _next_claude_retry_max_tokens(1024) == 2048
+    assert _next_claude_retry_max_tokens(9000) == 18000
+    assert _next_claude_retry_max_tokens(20000) == 32768
+
+
+def test_build_claude_max_tokens_retry_instruction_mentions_rows_schema() -> None:
+    instruction = _build_claude_max_tokens_retry_instruction(
+        parse_error="payload 'rows' must be a list",
+        attempt=2,
+    )
+
+    assert "Retry attempt 2" in instruction
+    assert '{"rows":[...]}' in instruction
+    assert "payload 'rows' must be a list" in instruction
+
+
+def test_retry_claude_on_max_tokens_recovers_rows_on_retry() -> None:
+    initial_response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={"rows": {"bad": "shape"}},
+            )
+        ],
+        stop_reason="max_tokens",
+    )
+    recovered_response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q11",
+                            "answer": "A. Option A",
+                            "probability": 77,
+                            "reason": "Rationale",
+                        }
+                    ]
+                },
+            )
+        ],
+        stop_reason="end_turn",
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _create(**kwargs):  # type: ignore[no-untyped-def]
+        calls.append(kwargs)
+        return recovered_response
+
+    response, rows, error = _retry_claude_on_max_tokens(
+        client=_Obj(),
+        model="claude-sonnet-4-6",
+        system_prompt="system",
+        base_messages=[AIMessage(role=MessageRole.USER, text="payload")],
+        file_ids=[],
+        initial_response=initial_response,
+        initial_parse_error="required tool call failed schema validation: payload 'rows' must be a list",
+        initial_max_tokens=1024,
+        create_message=_create,
+    )
+
+    assert response is recovered_response
+    assert error is None
+    assert rows == [
+        AIResponseRow(
+            question="Q11",
+            answer="A. Option A",
+            probability=77.0,
+            reason="Rationale",
+        )
+    ]
+    assert len(calls) == 1
+    assert int(calls[0]["max_tokens"]) > 1024
