@@ -189,7 +189,11 @@ def provider_result_renderables(
             )
         result.append(table)
 
-    breakdown = RichTable(title="Question/Answer Breakdown", header_style="bold white")
+    breakdown = RichTable(
+        title="Question/Answer Breakdown",
+        header_style="bold white",
+        show_lines=True,
+    )
     breakdown.add_column("#", justify="right", style="dim")
     breakdown.add_column("question", style="cyan")
     breakdown.add_column("answer")
@@ -296,7 +300,7 @@ def saved_detail_renderables(item: SavedRun, rows: list[AnalysisRow]) -> list[Re
     meta.add_row("Rows", str(item.row_count))
     meta.add_row("Path", str(path))
 
-    preview = RichTable(title="Preview (First 3 Rows)", header_style="bold cyan")
+    preview = RichTable(title="Preview (First 3 Rows)", header_style="bold cyan", show_lines=True)
     preview.add_column("#", justify="right", style="dim")
     preview.add_column("question", style="cyan")
     preview.add_column("answer")
@@ -322,7 +326,7 @@ def saved_detail_renderables(item: SavedRun, rows: list[AnalysisRow]) -> list[Re
     confidence.add_row("Unparseable", str(confidence_summary.unknown))
     confidence.add_row("Average", confidence_summary.average)
 
-    details = RichTable(title="Breakdown", header_style="bold white")
+    details = RichTable(title="Breakdown", header_style="bold white", show_lines=True)
     details.add_column("#", justify="right", style="dim")
     details.add_column("question", style="cyan")
     details.add_column("answer")

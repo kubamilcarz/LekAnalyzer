@@ -24,5 +24,22 @@ dev = [
 [project.scripts]
 lek-analyzer = "cli:main"
 
+[tool.setuptools]
+py-modules = ["cli"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+  "application*",
+  "domain*",
+  "infrastructure*",
+  "presentation*",
+  "services*",
+  "storage*",
+  "ui*",
+]
+exclude = ["tests*"]
+namespaces = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
