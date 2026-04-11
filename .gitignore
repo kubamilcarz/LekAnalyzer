@@ -7,3 +7,4 @@ tmp_debug/
 dist/
 build/
 lekanalyzer.spec
+**/__pycache__/
