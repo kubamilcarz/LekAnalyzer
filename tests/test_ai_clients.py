@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from domain import AIResponseRow
 from infrastructure.ai_clients import (
     _OPENAI_STRUCTURED_TOOL_NAME,
+    _build_claude_messages,
     _extract_claude_structured_rows,
     _extract_gemini_structured_rows,
     _extract_openai_tool_rows,
@@ -71,6 +74,30 @@ def test_extract_openai_tool_rows_from_nested_function_payload() -> None:
             probability=55.0,
             reason="Short reason",
         )
+    ]
+
+
+def test_extract_openai_tool_rows_merges_multiple_function_calls() -> None:
+    response = _Obj(
+        output=[
+            _Obj(
+                type="function_call",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                arguments='{"rows":[{"question":"Q1","answer":"A. Option A","probability":70,"reason":"R1"}]}',
+            ),
+            _Obj(
+                type="function_call",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                arguments='{"rows":[{"question":"Q2","answer":"B. Option B","probability":80,"reason":"R2"}]}',
+            ),
+        ]
+    )
+
+    rows = _extract_openai_tool_rows(response)
+
+    assert rows == [
+        AIResponseRow(question="Q1", answer="A. Option A", probability=70.0, reason="R1"),
+        AIResponseRow(question="Q2", answer="B. Option B", probability=80.0, reason="R2"),
     ]
 
 
@@ -151,6 +178,56 @@ def test_extract_gemini_structured_rows_from_function_call_args() -> None:
     ]
 
 
+def test_extract_gemini_structured_rows_merges_multiple_function_calls() -> None:
+    response = _Obj(
+        candidates=[
+            _Obj(
+                content=_Obj(
+                    parts=[
+                        _Obj(
+                            function_call=_Obj(
+                                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                                args={
+                                    "rows": [
+                                        {
+                                            "question": "Q4A",
+                                            "answer": "A. Option A",
+                                            "probability": 61,
+                                            "reason": "R1",
+                                        }
+                                    ]
+                                },
+                            )
+                        ),
+                        _Obj(
+                            function_call=_Obj(
+                                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                                args={
+                                    "rows": [
+                                        {
+                                            "question": "Q4B",
+                                            "answer": "B. Option B",
+                                            "probability": 62,
+                                            "reason": "R2",
+                                        }
+                                    ]
+                                },
+                            )
+                        ),
+                    ]
+                )
+            )
+        ]
+    )
+
+    rows = _extract_gemini_structured_rows(response)
+
+    assert rows == [
+        AIResponseRow(question="Q4A", answer="A. Option A", probability=61.0, reason="R1"),
+        AIResponseRow(question="Q4B", answer="B. Option B", probability=62.0, reason="R2"),
+    ]
+
+
 def test_extract_gemini_structured_rows_returns_none_without_function_call() -> None:
     response = _Obj(candidates=[_Obj(content=_Obj(parts=[_Obj(text='{"rows":[]}')]))])
 
@@ -187,6 +264,49 @@ def test_extract_claude_structured_rows_from_tool_use_block() -> None:
             probability=64.5,
             reason="Anthropic tool rationale",
         )
+    ]
+
+
+def test_extract_claude_structured_rows_merges_multiple_tool_calls() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q6A",
+                            "answer": "A. Option A",
+                            "probability": 60,
+                            "reason": "R1",
+                        }
+                    ]
+                },
+            ),
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q6B",
+                            "answer": "B. Option B",
+                            "probability": 61,
+                            "reason": "R2",
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert error is None
+    assert rows == [
+        AIResponseRow(question="Q6A", answer="A. Option A", probability=60.0, reason="R1"),
+        AIResponseRow(question="Q6B", answer="B. Option B", probability=61.0, reason="R2"),
     ]
 
 
@@ -247,6 +367,29 @@ def test_extract_claude_structured_rows_normalizes_letter_only_answer_using_ques
             probability=81.0,
             reason="Rationale",
         )
+    ]
+
+
+def test_build_claude_messages_assigns_media_types_for_supported_attachments(
+    tmp_path: Path,
+) -> None:
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+    doc = tmp_path / "input.doc"
+    doc.write_bytes(b"DOC mock")
+    docx = tmp_path / "input.docx"
+    docx.write_bytes(b"PK mock")
+
+    payload = _build_claude_messages(messages=[], file_paths=[pdf, doc, docx])
+
+    assert len(payload) == 1
+    assert payload[0]["role"] == "user"
+    content = payload[0]["content"]
+    media_types = [item["source"]["media_type"] for item in content]
+    assert media_types == [
+        "application/pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ]
 
 

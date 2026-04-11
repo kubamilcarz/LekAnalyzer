@@ -13,7 +13,7 @@ from rich.text import Text
 from rich.tree import Tree
 from textual.widgets import LoadingIndicator, Static
 
-from domain import AnalysisRow, Provider, SavedRun, UploadedPDF, summarize_confidence
+from domain import AnalysisRow, Provider, SavedRun, UploadedAttachment, summarize_confidence
 
 
 class FunSpinner(Static):
@@ -141,16 +141,19 @@ def help_renderables() -> list[RenderableType]:
 def provider_renderables(provider: Provider) -> list[RenderableType]:
     title = Panel(
         Text(f"{provider.value.upper()} Provider", justify="center", style="bold green"),
-        subtitle="Paste questions/answers or PDF paths in top input, then Ctrl+Enter",
+        subtitle=(
+            "Paste questions/answers or attachment paths (PDF/DOC/DOCX) in top input, "
+            "then Ctrl+Enter"
+        ),
         border_style="green",
     )
     return [title]
 
 
-def processing_renderables(provider: Provider, pdf_count: int) -> list[RenderableType]:
+def processing_renderables(provider: Provider, attachment_count: int) -> list[RenderableType]:
     label = f"Processing {provider.value} run"
-    if pdf_count:
-        label += f" with {pdf_count} PDF upload(s)"
+    if attachment_count:
+        label += f" with {attachment_count} attachment upload(s)"
     stage_label = f"Preparing final analysis for {provider.value.upper()}..."
     return [
         Panel(
@@ -166,7 +169,7 @@ def processing_renderables(provider: Provider, pdf_count: int) -> list[Renderabl
 def provider_result_renderables(
     provider: Provider,
     rows: list[AnalysisRow],
-    uploads: list[UploadedPDF],
+    uploads: list[UploadedAttachment],
     csv_path: Path,
     timestamp: str,
     requested_uploads: int,
@@ -179,7 +182,7 @@ def provider_result_renderables(
     summary.add_column("Value")
     summary.add_row("Provider", provider.value)
     summary.add_row("Rows", str(len(rows)))
-    summary.add_row("PDF Uploads", f"{len(uploads)}/{requested_uploads}")
+    summary.add_row("Attachments", f"{len(uploads)}/{requested_uploads}")
     summary.add_row("CSV", str(csv_path))
     summary.add_row("Generated", timestamp)
     result.append(summary)
@@ -198,7 +201,7 @@ def provider_result_renderables(
         result.append(Panel(note_text, title="Notices", border_style="yellow"))
 
     if uploads:
-        table = RichTable(title="Uploaded PDFs", header_style="bold magenta")
+        table = RichTable(title="Uploaded Attachments", header_style="bold magenta")
         table.add_column("#", justify="right")
         table.add_column("original")
         table.add_column("uploaded_as")

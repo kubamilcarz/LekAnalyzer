@@ -34,7 +34,7 @@ class AnalysisRow:
 
 
 @dataclass(frozen=True)
-class UploadedPDF:
+class UploadedAttachment:
     original_path: Path
     staged_path: Path
     size_bytes: int
@@ -49,8 +49,8 @@ class UploadFailure:
 @dataclass(frozen=True)
 class PayloadExtractionResult:
     text_payload: str
-    pdf_paths: list[Path]
-    invalid_pdf_references: list[str]
+    attachment_paths: list[Path]
+    invalid_attachment_references: list[str]
 
 
 @dataclass(frozen=True)

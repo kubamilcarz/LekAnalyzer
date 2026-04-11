@@ -4,7 +4,16 @@ from datetime import datetime
 from pathlib import Path
 
 from application import AnalysisRunError, AnalysisRunSuccess, LekAnalyzerUseCases
-from domain import AIError, AIErrorKind, AIRequest, AIResponse, AIResponseRow, Provider, SavedRun
+from domain import (
+    AIError,
+    AIErrorKind,
+    AIRequest,
+    AIResponse,
+    AIResponseRow,
+    PayloadExtractionResult,
+    Provider,
+    SavedRun,
+)
 from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter
 
 
@@ -16,6 +25,7 @@ class _FixedClock:
 class _FakeAIClient:
     def __init__(self) -> None:
         self.last_request: AIRequest | None = None
+        self.requests: list[AIRequest] = []
         self.next_response_text = ""
         self.next_response_rows: list[AIResponseRow] | None = [
             AIResponseRow(
@@ -26,9 +36,13 @@ class _FakeAIClient:
             )
         ]
         self.next_error: AIError | None = None
+        self.scripted_results: list[tuple[AIResponse | None, AIError | None]] = []
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
         self.last_request = request
+        self.requests.append(request)
+        if self.scripted_results:
+            return self.scripted_results.pop(0)
         if self.next_error is not None:
             return None, self.next_error
         return AIResponse(text=self.next_response_text, rows=self.next_response_rows), None
@@ -93,8 +107,126 @@ def test_run_provider_payload_supports_file_only_input(tmp_path: Path) -> None:
     assert outcome.csv_path.exists()
     assert client.last_request is not None
     assert client.last_request.file_paths
-    assert client.last_request.messages[0].text == str(pdf)
+    assert client.last_request.messages == []
     assert "Attachment prompt" in client.last_request.system_prompt
+
+
+def test_run_provider_payload_supports_docx_only_input(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    docx = tmp_path / "source.docx"
+    docx.write_bytes(b"PK mock docx")
+
+    extraction = use_cases.extract_payload(raw_text=str(docx), cwd=tmp_path)
+    validation_error = use_cases.validate_payload_extraction(extraction)
+
+    assert validation_error is None
+
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert client.last_request is not None
+    assert len(client.last_request.file_paths) == 1
+    assert client.last_request.messages == []
+
+
+def test_run_provider_payload_mixed_text_and_file_strips_file_line(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    pdf = tmp_path / "source.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+    raw = f"{pdf}\nQuestion?\nA. Option A\nB. Option B"
+
+    extraction = use_cases.extract_payload(raw_text=raw, cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert client.last_request is not None
+    assert client.last_request.file_paths
+    assert client.last_request.messages[0].text == "Question?\nA. Option A\nB. Option B"
+
+
+def test_run_provider_payload_continues_when_first_pass_has_20_rows(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    docx = tmp_path / "source.docx"
+    docx.write_bytes(b"PK mock docx")
+    first_batch = [
+        AIResponseRow(
+            question=f"Question {idx}",
+            answer="A. Option A",
+            probability=70.0,
+            reason="Reason",
+        )
+        for idx in range(1, 21)
+    ]
+    second_batch = [
+        AIResponseRow(
+            question="Question 21",
+            answer="B. Option B",
+            probability=71.0,
+            reason="Reason",
+        )
+    ]
+    client.scripted_results = [
+        (AIResponse(text="", rows=first_batch), None),
+        (AIResponse(text="", rows=second_batch), None),
+        (AIResponse(text="", rows=[]), None),
+    ]
+
+    extraction = use_cases.extract_payload(raw_text=str(docx), cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert len(outcome.rows) == 21
+    assert len(client.requests) == 3
+    assert len(client.requests[1].messages) >= 1
+    assert any(
+        "Continuation pass" in message.text for message in client.requests[1].messages
+    )
+
+
+def test_run_provider_payload_reports_notice_when_continuation_errors(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    pdf = tmp_path / "source.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+    first_batch = [
+        AIResponseRow(
+            question=f"Question {idx}",
+            answer="A. Option A",
+            probability=70.0,
+            reason="Reason",
+        )
+        for idx in range(1, 21)
+    ]
+    client.scripted_results = [
+        (AIResponse(text="", rows=first_batch), None),
+        (None, AIError(kind=AIErrorKind.TRANSPORT, message="timeout")),
+    ]
+
+    extraction = use_cases.extract_payload(raw_text=str(pdf), cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.CLAUDE,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert len(outcome.rows) == 20
+    assert any("Continuation stopped" in notice for notice in outcome.notices)
 
 
 def test_run_provider_payload_uses_strict_json_contract_without_uploads(tmp_path: Path) -> None:
@@ -191,7 +323,7 @@ def test_run_provider_payload_accepts_missing_reason_without_local_validation(tm
     assert outcome.rows[0].reason == ""
 
 
-def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> None:
+def test_validate_payload_extraction_flags_invalid_attachment_only(tmp_path: Path) -> None:
     use_cases, _ = _build_use_cases()
     missing_pdf = tmp_path / "missing.pdf"
 
@@ -199,7 +331,49 @@ def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> N
     validation_error = use_cases.validate_payload_extraction(extraction)
 
     assert validation_error is not None
-    assert validation_error.startswith("Invalid PDF reference")
+    assert validation_error.startswith("Invalid attachment reference")
+
+
+def test_run_provider_payload_reports_invalid_attachment_only_when_not_prevalidated(
+    tmp_path: Path,
+) -> None:
+    use_cases, _ = _build_use_cases()
+    extraction = PayloadExtractionResult(
+        text_payload="",
+        attachment_paths=[],
+        invalid_attachment_references=["/tmp/missing.docx"],
+    )
+
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunError)
+    assert outcome.message.startswith("Invalid attachment reference")
+
+
+def test_run_provider_payload_reports_staging_failures_when_no_text(tmp_path: Path) -> None:
+    use_cases, _ = _build_use_cases()
+    missing = tmp_path / "missing.docx"
+    extraction = PayloadExtractionResult(
+        text_payload="",
+        attachment_paths=[missing],
+        invalid_attachment_references=[],
+    )
+
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.CLAUDE,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunError)
+    assert outcome.message.startswith("No analyzable content. Failed to stage attachment(s):")
+    assert "missing.docx" in outcome.message
 
 
 def test_run_provider_payload_rejects_missing_structured_rows(tmp_path: Path) -> None:

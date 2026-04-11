@@ -13,7 +13,7 @@ from domain import (
     Provider,
     SavedRun,
     UploadFailure,
-    UploadedPDF,
+    UploadedAttachment,
 )
 
 
@@ -27,8 +27,8 @@ class PayloadExtractorPort(Protocol):
 
 class UploadStagerPort(Protocol):
     def stage(
-        self, pdf_paths: list[Path], provider: Provider, base_dir: Path
-    ) -> tuple[list[UploadedPDF], list[UploadFailure]]: ...
+        self, attachment_paths: list[Path], provider: Provider, base_dir: Path
+    ) -> tuple[list[UploadedAttachment], list[UploadFailure]]: ...
 
 
 class SavedRunsRepositoryPort(Protocol):

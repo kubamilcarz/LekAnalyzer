@@ -24,6 +24,11 @@ _DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6"
 _DEFAULT_CLAUDE_MAX_TOKENS = 8192
 _STRUCTURED_TOOL_NAME = "submit_analysis_rows"
 _OPENAI_STRUCTURED_TOOL_NAME = _STRUCTURED_TOOL_NAME
+_CLAUDE_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
 _ANSWER_FIELD_PATTERN = r"^[A-Za-z]\.\s.+$"
 _ANSWER_FIELD_RE = re.compile(_ANSWER_FIELD_PATTERN)
 _ANSWER_WITH_SEPARATOR_RE = re.compile(r"^\s*([A-Za-z])\s*[\.\):\-]\s*(.+?)\s*$")
@@ -234,15 +239,36 @@ def _extract_openai_text(response: Any) -> str | None:
 
 
 def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
+    collected_rows: list[AIResponseRow] = []
+    saw_target_tool = False
+    saw_invalid_target_tool = False
+
+    def _collect(candidate: Any) -> None:
+        nonlocal saw_target_tool, saw_invalid_target_tool
+        name = _tool_name(candidate)
+        if name != _STRUCTURED_TOOL_NAME:
+            return
+        saw_target_tool = True
+        arguments = _tool_arguments(candidate)
+        payload = _parse_json_object(arguments)
+        if payload is None:
+            saw_invalid_target_tool = True
+            return
+        rows = _rows_from_payload(payload)
+        if rows is None:
+            saw_invalid_target_tool = True
+            return
+        collected_rows.extend(rows)
+
     output = _as_sequence(_read_field(response, "output"))
     for item in output:
-        extracted = _extract_rows_from_tool_call(item)
-        if extracted is not None:
-            return extracted
+        _collect(item)
         for content in _as_sequence(_read_field(item, "content")):
-            extracted = _extract_rows_from_tool_call(content)
-            if extracted is not None:
-                return extracted
+            _collect(content)
+    if collected_rows:
+        return collected_rows
+    if saw_target_tool and saw_invalid_target_tool:
+        return None
     return None
 
 
@@ -575,6 +601,10 @@ def _extract_gemini_text(response: Any) -> str | None:
 
 
 def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None:
+    collected_rows: list[AIResponseRow] = []
+    saw_target_tool = False
+    saw_invalid_target_tool = False
+
     candidates = _as_sequence(_read_field(response, "candidates"))
     for candidate in candidates:
         content = _read_field(candidate, "content")
@@ -583,9 +613,24 @@ def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None
             function_call = _read_field(part, "function_call")
             if function_call is None:
                 function_call = _read_field(part, "functionCall")
-            rows = _extract_rows_from_tool_call(function_call)
-            if rows is not None:
-                return rows
+            name = _tool_name(function_call)
+            if name != _STRUCTURED_TOOL_NAME:
+                continue
+            saw_target_tool = True
+            arguments = _tool_arguments(function_call)
+            payload = _parse_json_object(arguments)
+            if payload is None:
+                saw_invalid_target_tool = True
+                continue
+            rows = _rows_from_payload(payload)
+            if rows is None:
+                saw_invalid_target_tool = True
+                continue
+            collected_rows.extend(rows)
+    if collected_rows:
+        return collected_rows
+    if saw_target_tool and saw_invalid_target_tool:
+        return None
     return None
 
 
@@ -662,13 +707,16 @@ def _build_claude_messages(
     for path in file_paths:
         if not path.exists():
             continue
+        media_type = _claude_media_type_for_path(path)
+        if media_type is None:
+            continue
         payload_bytes = path.read_bytes()
         document_blocks.append(
             {
                 "type": "document",
                 "source": {
                     "type": "base64",
-                    "media_type": "application/pdf",
+                    "media_type": media_type,
                     "data": base64.b64encode(payload_bytes).decode("utf-8"),
                 },
             }
@@ -683,6 +731,10 @@ def _build_claude_messages(
     if payload:
         return payload
     return [{"role": "user", "content": [{"type": "text", "text": "Analyze the input."}]}]
+
+
+def _claude_media_type_for_path(path: Path) -> str | None:
+    return _CLAUDE_MEDIA_TYPES.get(path.suffix.lower())
 
 
 def _extract_claude_text(response: Any) -> str | None:
@@ -700,6 +752,7 @@ def _extract_claude_text(response: Any) -> str | None:
 
 def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] | None, str | None]:
     saw_target_tool = False
+    collected_rows: list[AIResponseRow] = []
     for item in _as_sequence(_read_field(response, "content")):
         if _tool_name(item) != _STRUCTURED_TOOL_NAME:
             continue
@@ -713,10 +766,10 @@ def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] 
         if rows is None:
             detail = row_error or "unknown validation error"
             return None, f"required tool call failed schema validation: {detail}"
-        return rows, None
+        collected_rows.extend(rows)
 
     if saw_target_tool:
-        return None, "required tool call was present but could not be parsed"
+        return collected_rows, None
     return None, f"required tool call '{_STRUCTURED_TOOL_NAME}' not found in response"
 
 

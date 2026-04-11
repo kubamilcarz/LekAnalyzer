@@ -45,7 +45,7 @@ class CommandMixin:
 
         if self.mode in {"provider", "provider_result"}:
             extraction = self.use_cases.extract_payload(raw_text=line, cwd=Path.cwd())
-            if extraction.pdf_paths or extraction.invalid_pdf_references:
+            if extraction.attachment_paths or extraction.invalid_attachment_references:
                 return False
         return True
 
@@ -192,12 +192,28 @@ class CommandMixin:
             return
 
         extraction = self.use_cases.extract_payload(raw_text=raw_value, cwd=Path.cwd())
+        validation_error = self.use_cases.validate_payload_extraction(extraction)
+        if validation_error is not None:
+            self._show_provider_screen(provider)
+            self._mount(
+                Panel(
+                    Text(validation_error, style="bold red"),
+                    title="Error Details",
+                    border_style="red",
+                )
+            )
+            self._append_screen_text(f"Error Details\n{validation_error}")
+            self._set_hint(validation_error)
+            return
 
         if remember_for_rerun:
             self.last_payload_provider = provider
             self.last_payload_raw = raw_value
 
-        self._show_processing_screen(provider=provider, pdf_count=len(extraction.pdf_paths))
+        self._show_processing_screen(
+            provider=provider,
+            attachment_count=len(extraction.attachment_paths),
+        )
         await asyncio.sleep(0.05)
 
         outcome = await asyncio.to_thread(

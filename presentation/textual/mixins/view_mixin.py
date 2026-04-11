@@ -226,12 +226,15 @@ class ViewMixin:
         self._set_hint("Provider mode active. Commands: /rerun /saved /copy /select /back /home")
         self._refresh_suggestions(self._input().text)
 
-    def _show_processing_screen(self, provider, pdf_count: int) -> None:
+    def _show_processing_screen(self, provider, attachment_count: int) -> None:
         self.mode = "provider"
         self.saved_filter_query = ""
         self._clear_content()
         self._update_context()
-        renderables = processing_renderables(provider=provider, pdf_count=pdf_count)
+        renderables = processing_renderables(
+            provider=provider,
+            attachment_count=attachment_count,
+        )
         self._mount_and_cache(renderables)
         self._set_hint("Running...")
 

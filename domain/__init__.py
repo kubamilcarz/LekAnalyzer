@@ -13,7 +13,7 @@ from domain.models import (
     Provider,
     SavedRun,
     UploadFailure,
-    UploadedPDF,
+    UploadedAttachment,
 )
 
 __all__ = [
@@ -30,7 +30,7 @@ __all__ = [
     "Provider",
     "SavedRun",
     "UploadFailure",
-    "UploadedPDF",
+    "UploadedAttachment",
     "parse_probability",
     "summarize_confidence",
 ]
