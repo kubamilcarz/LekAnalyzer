@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from application import AnalysisRunError, AnalysisRunSuccess, LekAnalyzerUseCases
-from domain import AIError, AIErrorKind, AIRequest, AIResponse, Provider, SavedRun
+from domain import AIError, AIErrorKind, AIRequest, AIResponse, AIResponseRow, Provider, SavedRun
 from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter
 
 
@@ -22,18 +22,19 @@ class _FakeAIClient:
                 {
                     "question": "Question 1",
                     "answer": "A",
-                    "probability": "77%",
+                    "probability": 77.0,
                     "reason": "Most likely based on guideline criteria.",
                 }
             ]
         )
+        self.next_response_rows: list[AIResponseRow] | None = None
         self.next_error: AIError | None = None
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
         self.last_request = request
         if self.next_error is not None:
             return None, self.next_error
-        return AIResponse(text=self.next_response_text), None
+        return AIResponse(text=self.next_response_text, rows=self.next_response_rows), None
 
 
 def _build_use_cases() -> tuple[LekAnalyzerUseCases, _FakeAIClient]:
@@ -117,6 +118,49 @@ def test_run_provider_payload_uses_strict_json_contract_without_uploads(tmp_path
     assert '"reason"' in prompt
     assert "probability must be a JSON number" in prompt
     assert "Attachment prompt" not in prompt
+
+
+def test_run_provider_payload_prefers_structured_rows_when_present(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_text = "not-json"
+    client.next_response_rows = [
+        AIResponseRow(
+            question="Structured question",
+            answer="B",
+            probability=87.5,
+            reason="Structured rationale.",
+        )
+    ]
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert outcome.rows[0].question == "Structured question"
+    assert outcome.rows[0].probability == "87.5%"
+    assert outcome.rows[0].reason == "Structured rationale."
+
+
+def test_run_provider_payload_rejects_missing_reason(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_text = json.dumps(
+        [{"question": "Question 1", "answer": "A", "probability": 77.0}]
+    )
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.CLAUDE,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+    assert isinstance(outcome, AnalysisRunError)
+    assert outcome.message.startswith("claude response parsing failed")
 
 
 def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> None:

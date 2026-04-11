@@ -6,7 +6,8 @@ from pathlib import Path
 
 from domain import AnalysisRow, Provider, SavedRun
 
-CSV_COLUMNS = ["question", "answer", "probability"]
+CSV_COLUMNS = ["question", "answer", "probability", "reason"]
+_REQUIRED_COLUMNS = ["question", "answer", "probability"]
 
 
 def _provider_dir(base_dir: Path, provider: Provider) -> Path:
@@ -18,6 +19,7 @@ def _to_csv_row(row: AnalysisRow) -> dict[str, str]:
         "question": row.question,
         "answer": row.answer,
         "probability": row.probability,
+        "reason": row.reason,
     }
 
 
@@ -26,6 +28,7 @@ def _from_csv_row(row: dict[str, str]) -> AnalysisRow:
         question=row.get("question", "") or "",
         answer=row.get("answer", "") or "",
         probability=row.get("probability", "") or "",
+        reason=row.get("reason", "") or "",
     )
 
 
@@ -50,7 +53,7 @@ class CsvSavedRunsRepository:
                 for idx, row in enumerate(reader):
                     if idx >= limit:
                         break
-                    if not all(key in row and row[key] is not None for key in CSV_COLUMNS):
+                    if not all(key in row and row[key] is not None for key in _REQUIRED_COLUMNS):
                         return []
                     rows.append(_from_csv_row(row))
         except (OSError, csv.Error):
@@ -63,7 +66,7 @@ class CsvSavedRunsRepository:
             with path.open("r", newline="", encoding="utf-8") as handle:
                 reader = csv.DictReader(handle)
                 for row in reader:
-                    if not all(key in row and row[key] is not None for key in CSV_COLUMNS):
+                    if not all(key in row and row[key] is not None for key in _REQUIRED_COLUMNS):
                         return []
                     rows.append(_from_csv_row(row))
         except (OSError, csv.Error):

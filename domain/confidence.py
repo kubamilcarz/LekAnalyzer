@@ -3,13 +3,14 @@ from __future__ import annotations
 from domain.models import AnalysisRow, ConfidenceSummary
 
 
-def parse_probability(probability: str) -> int | None:
+def parse_probability(probability: str) -> float | None:
     value = probability.strip()
     if value.endswith("%"):
         value = value[:-1]
-    if not value.isdigit():
+    try:
+        numeric = float(value)
+    except ValueError:
         return None
-    numeric = int(value)
     if numeric < 0 or numeric > 100:
         return None
     return numeric

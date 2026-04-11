@@ -1,15 +1,53 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 from pathlib import Path
 from typing import Any
 
-from domain import AIError, AIErrorKind, AIMessage, AIRequest, AIResponse, MessageRole, Provider
+from domain import (
+    AIError,
+    AIErrorKind,
+    AIMessage,
+    AIRequest,
+    AIResponse,
+    AIResponseRow,
+    MessageRole,
+    Provider,
+)
 
 _DEFAULT_OPENAI_MODEL = "gpt-5.4-pro-2026-03-05"
 _DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _DEFAULT_CLAUDE_MODEL = "claude-3-7-sonnet-latest"
+_OPENAI_STRUCTURED_TOOL_NAME = "submit_analysis_rows"
+_OPENAI_STRUCTURED_TOOL = {
+    "type": "function",
+    "name": _OPENAI_STRUCTURED_TOOL_NAME,
+    "description": "Return extracted LEK analysis rows in strict structured format.",
+    "parameters": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "rows": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "question": {"type": "string"},
+                        "answer": {"type": "string"},
+                        "probability": {"type": "number"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["question", "answer", "probability", "reason"],
+                },
+            }
+        },
+        "required": ["rows"],
+    },
+    "strict": True,
+}
 
 
 def _missing_dependency_error(package: str) -> AIError:
@@ -82,17 +120,23 @@ class OpenAIClientAdapter:
         client = OpenAI(api_key=api_key)
         try:
             input_payload = _build_openai_input(request=request, client=client)
-            response = client.responses.create(model=model, input=input_payload)
+            response = client.responses.create(
+                model=model,
+                input=input_payload,
+                tools=[_OPENAI_STRUCTURED_TOOL],
+                tool_choice={"type": "function", "name": _OPENAI_STRUCTURED_TOOL_NAME},
+            )
+            structured_rows = _extract_openai_tool_rows(response)
             text = _extract_openai_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
-        if text is None:
+        if structured_rows is None and text is None:
             return None, AIError(
                 kind=AIErrorKind.UNKNOWN,
                 message=f"{request.provider.value} returned empty response text.",
             )
-        return AIResponse(text=text), None
+        return AIResponse(text=text or "", rows=structured_rows), None
 
 
 def _build_openai_input(request: AIRequest, client: Any) -> list[dict[str, Any]]:
@@ -152,6 +196,123 @@ def _extract_openai_text(response: Any) -> str | None:
     if not chunks:
         return None
     return "\n".join(chunks)
+
+
+def _extract_openai_tool_rows(response: Any) -> list[AIResponseRow] | None:
+    output = _as_sequence(_read_field(response, "output"))
+    for item in output:
+        extracted = _extract_rows_from_tool_call(item)
+        if extracted is not None:
+            return extracted
+        for content in _as_sequence(_read_field(item, "content")):
+            extracted = _extract_rows_from_tool_call(content)
+            if extracted is not None:
+                return extracted
+    return None
+
+
+def _extract_rows_from_tool_call(candidate: Any) -> list[AIResponseRow] | None:
+    name = _tool_name(candidate)
+    if name != _OPENAI_STRUCTURED_TOOL_NAME:
+        return None
+    arguments = _tool_arguments(candidate)
+    payload = _parse_json_object(arguments)
+    if payload is None:
+        return None
+    rows_payload = payload.get("rows")
+    if not isinstance(rows_payload, list):
+        return None
+    rows: list[AIResponseRow] = []
+    for item in rows_payload:
+        if not isinstance(item, dict):
+            return None
+        question = str(item.get("question", "") or "").strip()
+        answer = str(item.get("answer", "") or "").strip()
+        reason = str(item.get("reason", "") or "").strip()
+        probability = _parse_probability_number(item.get("probability"))
+        if not reason or probability is None:
+            return None
+        rows.append(
+            AIResponseRow(
+                question=question,
+                answer=answer,
+                probability=probability,
+                reason=reason,
+            )
+        )
+    return rows
+
+
+def _tool_name(candidate: Any) -> str:
+    direct = _as_nonempty_text(_read_field(candidate, "name"))
+    if direct is not None:
+        return direct
+    direct = _as_nonempty_text(_read_field(candidate, "function_name"))
+    if direct is not None:
+        return direct
+    function_obj = _read_field(candidate, "function")
+    nested = _as_nonempty_text(_read_field(function_obj, "name"))
+    return nested or ""
+
+
+def _tool_arguments(candidate: Any) -> Any:
+    direct = _read_field(candidate, "arguments")
+    if direct is not None:
+        return direct
+    direct = _read_field(candidate, "input")
+    if direct is not None:
+        return direct
+    function_obj = _read_field(candidate, "function")
+    return _read_field(function_obj, "arguments")
+
+
+def _parse_json_object(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return parsed
+
+
+def _parse_probability_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+    elif isinstance(value, str):
+        text = value.strip().removesuffix("%")
+        if not text:
+            return None
+        try:
+            numeric = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if numeric < 0 or numeric > 100:
+        return None
+    return numeric
+
+
+def _read_field(value: Any, field: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(field)
+    return getattr(value, field, None)
+
+
+def _as_sequence(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    return []
 
 
 class GeminiClientAdapter:

@@ -14,15 +14,19 @@ def _from_legacy_row(row: dict[str, str]) -> AnalysisRow:
         question=row.get("question", "") or "",
         answer=row.get("answer", "") or "",
         probability=row.get("probability", "") or "",
+        reason=row.get("reason", "") or "",
     )
 
 
 def _to_legacy_row(row: AnalysisRow) -> dict[str, str]:
-    return {
+    result = {
         "question": row.question,
         "answer": row.answer,
         "probability": row.probability,
     }
+    if row.reason:
+        result["reason"] = row.reason
+    return result
 
 
 def save_rows(provider: Provider, rows: list[dict[str, str]], base_dir: Path) -> Path:

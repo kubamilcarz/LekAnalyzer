@@ -30,6 +30,7 @@ class AnalysisRow:
     question: str
     answer: str
     probability: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -84,8 +85,17 @@ class AIRequest:
 
 
 @dataclass(frozen=True)
+class AIResponseRow:
+    question: str
+    answer: str
+    probability: float
+    reason: str
+
+
+@dataclass(frozen=True)
 class AIResponse:
     text: str
+    rows: list[AIResponseRow] | None = None
 
 
 @dataclass(frozen=True)

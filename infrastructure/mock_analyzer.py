@@ -36,6 +36,7 @@ class MockAnalyzerAdapter:
                     question=question,
                     answer=answer,
                     probability=_probability_for(provider, question, answer, idx),
+                    reason="Mock analysis rationale",
                 )
             )
         return rows

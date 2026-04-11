@@ -41,3 +41,10 @@ def test_read_csv_rows_returns_all_rows(tmp_path: Path) -> None:
     ]
     path = save_rows(provider=Provider.GEMINI, rows=rows, base_dir=tmp_path)
     assert read_csv_rows(path=path) == rows
+
+
+def test_read_csv_rows_supports_legacy_files_without_reason_column(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.csv"
+    legacy.write_text("question,answer,probability\nQ1,A,75%\n", encoding="utf-8")
+
+    assert read_csv_rows(path=legacy) == [{"question": "Q1", "answer": "A", "probability": "75%"}]

@@ -16,6 +16,8 @@ from application.ports import (
 from domain import (
     AIMessage,
     AIRequest,
+    AIResponse,
+    AIResponseRow,
     AnalysisRow,
     MessageRole,
     PayloadExtractionResult,
@@ -188,7 +190,7 @@ class LekAnalyzerUseCases:
             return AnalysisRunError(message=f"{provider.value} API returned no response.")
 
         try:
-            rows = _rows_from_response_text(response.text)
+            rows = _rows_from_response(response)
         except ValueError as exc:
             return AnalysisRunError(
                 message=f"{provider.value} response parsing failed: {exc}"
@@ -236,6 +238,34 @@ def _build_ai_request(
     )
 
 
+def _rows_from_response(response: AIResponse) -> list[AnalysisRow]:
+    if response.rows is not None:
+        return _rows_from_structured_response(response.rows)
+    return _rows_from_response_text(response.text)
+
+
+def _rows_from_structured_response(rows: list[AIResponseRow]) -> list[AnalysisRow]:
+    result: list[AnalysisRow] = []
+    for index, item in enumerate(rows, start=1):
+        question = str(item.question or "").strip()
+        answer = str(item.answer or "").strip()
+        reason = str(item.reason or "").strip()
+        if not reason:
+            raise ValueError(f"row #{index} reason is missing")
+        probability = _normalize_probability(item.probability)
+        if not question and not answer:
+            continue
+        result.append(
+            AnalysisRow(
+                question=question,
+                answer=answer,
+                probability=probability,
+                reason=reason,
+            )
+        )
+    return result
+
+
 def _rows_from_response_text(text: str) -> list[AnalysisRow]:
     payload = _extract_json_payload(text)
     parsed = json.loads(payload)
@@ -252,10 +282,20 @@ def _rows_from_response_text(text: str) -> list[AnalysisRow]:
             raise ValueError(f"row #{index} must be an object")
         question = str(item.get("question", "") or "").strip()
         answer = str(item.get("answer", "") or "").strip()
+        reason = str(item.get("reason", "") or "").strip()
+        if not reason:
+            raise ValueError(f"row #{index} reason is missing")
         probability = _normalize_probability(item.get("probability"))
         if not question and not answer:
             continue
-        result.append(AnalysisRow(question=question, answer=answer, probability=probability))
+        result.append(
+            AnalysisRow(
+                question=question,
+                answer=answer,
+                probability=probability,
+                reason=reason,
+            )
+        )
     return result
 
 
@@ -289,23 +329,25 @@ def _normalize_probability(value: object) -> str:
     if isinstance(value, bool):
         raise ValueError("probability cannot be boolean")
     if isinstance(value, (int, float)):
-        numeric = int(round(float(value)))
+        numeric = float(value)
         if numeric < 0 or numeric > 100:
             raise ValueError("probability must be in range 0..100")
-        return f"{numeric}%"
+        return _format_probability(numeric)
 
     text = str(value or "").strip()
     if not text:
         raise ValueError("probability is missing")
-    if text.lower() in {"n/a", "na", "unknown"}:
-        return "n/a"
-    if parse_probability(text) is not None:
-        return f"{text.removesuffix('%')}%"
-    if text.isdigit():
-        numeric = int(text)
-        if 0 <= numeric <= 100:
-            return f"{numeric}%"
+    numeric = parse_probability(text)
+    if numeric is not None:
+        return _format_probability(numeric)
     raise ValueError(f"invalid probability value: {text!r}")
+
+
+def _format_probability(value: float) -> str:
+    if value.is_integer():
+        return f"{int(value)}%"
+    formatted = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{formatted}%"
 
 
 class SystemClock:

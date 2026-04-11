@@ -21,6 +21,7 @@ Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or 
   - `question`
   - `answer`
   - `probability`
+  - `reason`
 - Saved runs listing with per-file preview in terminal
 
 ## Prompt Storage

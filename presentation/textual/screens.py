@@ -198,15 +198,17 @@ def provider_result_renderables(
     breakdown.add_column("question", style="cyan")
     breakdown.add_column("answer")
     breakdown.add_column("probability", justify="right")
+    breakdown.add_column("reason")
     for idx, row in enumerate(rows, start=1):
         breakdown.add_row(
             str(idx),
             row.question,
             row.answer,
             row.probability,
+            row.reason,
         )
     if not rows:
-        breakdown.add_row("-", "[yellow]No parsable question rows[/yellow]", "", "")
+        breakdown.add_row("-", "[yellow]No parsable question rows[/yellow]", "", "", "")
     result.append(breakdown)
     return result
 
@@ -305,15 +307,17 @@ def saved_detail_renderables(item: SavedRun, rows: list[AnalysisRow]) -> list[Re
     preview.add_column("question", style="cyan")
     preview.add_column("answer")
     preview.add_column("probability", justify="right")
+    preview.add_column("reason")
     for idx, row in enumerate(rows[:3], start=1):
         preview.add_row(
             str(idx),
             row.question,
             row.answer,
             row.probability,
+            row.reason,
         )
     if not rows:
-        preview.add_row("-", "[yellow]No readable rows[/yellow]", "", "")
+        preview.add_row("-", "[yellow]No readable rows[/yellow]", "", "", "")
 
     confidence_summary = summarize_confidence(rows)
 
@@ -331,15 +335,17 @@ def saved_detail_renderables(item: SavedRun, rows: list[AnalysisRow]) -> list[Re
     details.add_column("question", style="cyan")
     details.add_column("answer")
     details.add_column("probability", justify="right")
+    details.add_column("reason")
     for idx, row in enumerate(rows, start=1):
         details.add_row(
             str(idx),
             row.question,
             row.answer,
             row.probability,
+            row.reason,
         )
     if not rows:
-        details.add_row("-", "[yellow]No readable rows[/yellow]", "", "")
+        details.add_row("-", "[yellow]No readable rows[/yellow]", "", "", "")
     return [title, meta, Columns([preview, confidence], expand=True, padding=(0, 3)), details]
 
 
