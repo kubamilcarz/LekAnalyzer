@@ -1,6 +1,6 @@
 # LEK Analyzer
 
-Textual-based Python CLI for running mock LEK analysis flows and exporting CSV results.
+Textual-based Python CLI for running LEK analysis flows with OpenAI, Gemini, or Claude and exporting CSV results.
 
 ## Features (v1)
 
@@ -8,7 +8,7 @@ Textual-based Python CLI for running mock LEK analysis flows and exporting CSV r
   - `presentation/` (Textual CLI)
   - `application/` (use-cases and orchestration)
   - `domain/` (typed core models/rules)
-  - `infrastructure/` (mock analyzer, local file adapters)
+  - `infrastructure/` (provider API adapters, local file adapters)
 - Screen-based UX: each action replaces the previous content screen
 - Static top input field that stays visible across screens
 - Scrollable content area for long results
@@ -16,7 +16,7 @@ Textual-based Python CLI for running mock LEK analysis flows and exporting CSV r
 - Saved browser mode: `/saved` with file-command drill-down to detail view
 - Paste raw questions/answers text and submit with `Ctrl+Enter`
 - Drag/drop PDF file paths into input to stage uploads for provider requests
-- Processing progress indicator while mock analysis runs
+- Processing progress indicator while provider call runs
 - Auto-saved CSV results with columns:
   - `question`
   - `answer`
@@ -26,6 +26,16 @@ Textual-based Python CLI for running mock LEK analysis flows and exporting CSV r
 ## Prompt Storage
 
 - LEK system prompt (PL): `prompts/system_prompt_pl.txt`
+
+## Environment Variables
+
+- `OPENAI_API_KEY`
+- `GEMINI_API_KEY`
+- `ANTHROPIC_API_KEY`
+- Optional model overrides:
+  - `OPENAI_MODEL` (default: `gpt-4.1-mini`)
+  - `GEMINI_MODEL` (default: `gemini-2.5-flash`)
+  - `CLAUDE_MODEL` (default: `claude-3-7-sonnet-latest`)
 
 ## Run
 

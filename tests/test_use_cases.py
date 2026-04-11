@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from pathlib import Path
 
-from application import AnalysisRunSuccess, LekAnalyzerUseCases
-from domain import Provider, SavedRun
-from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter, MockAnalyzerAdapter
+from application import AnalysisRunError, AnalysisRunSuccess, LekAnalyzerUseCases
+from domain import AIError, AIErrorKind, AIRequest, AIResponse, Provider, SavedRun
+from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter
 
 
 class _FixedClock:
@@ -13,19 +14,37 @@ class _FixedClock:
         return datetime(2026, 4, 10, 12, 0, 0)
 
 
-def _build_use_cases() -> LekAnalyzerUseCases:
+class _FakeAIClient:
+    def __init__(self) -> None:
+        self.last_request: AIRequest | None = None
+        self.next_response_text = json.dumps(
+            [{"question": "Question 1", "answer": "A", "probability": "77%"}]
+        )
+        self.next_error: AIError | None = None
+
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
+        self.last_request = request
+        if self.next_error is not None:
+            return None, self.next_error
+        return AIResponse(text=self.next_response_text), None
+
+
+def _build_use_cases() -> tuple[LekAnalyzerUseCases, _FakeAIClient]:
     payload_adapter = LocalProviderInputAdapter()
-    return LekAnalyzerUseCases(
-        analyzer=MockAnalyzerAdapter(),
+    client = _FakeAIClient()
+    use_cases = LekAnalyzerUseCases(
+        ai_client=client,
+        system_prompt="System prompt",
         payload_extractor=payload_adapter,
         upload_stager=payload_adapter,
         repository=CsvSavedRunsRepository(),
         clock=_FixedClock(),
     )
+    return use_cases, client
 
 
 def test_filter_saved_runs_supports_today_and_provider() -> None:
-    use_cases = _build_use_cases()
+    use_cases, _ = _build_use_cases()
     runs = [
         SavedRun(
             provider="gpt",
@@ -45,8 +64,8 @@ def test_filter_saved_runs_supports_today_and_provider() -> None:
     assert use_cases.filter_saved_runs(runs, "claude") == [runs[1]]
 
 
-def test_run_provider_payload_builds_pdf_placeholder_when_only_pdf(tmp_path: Path) -> None:
-    use_cases = _build_use_cases()
+def test_run_provider_payload_supports_file_only_input(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
     pdf = tmp_path / "source.pdf"
     pdf.write_bytes(b"%PDF-1.4 mock")
 
@@ -66,11 +85,13 @@ def test_run_provider_payload_builds_pdf_placeholder_when_only_pdf(tmp_path: Pat
     assert outcome.rows
     assert outcome.uploads
     assert outcome.csv_path.exists()
-    assert any("PDF handling" in notice for notice in outcome.notices)
+    assert client.last_request is not None
+    assert client.last_request.file_paths
+    assert client.last_request.messages[0].text.startswith("Analyze attached files")
 
 
 def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> None:
-    use_cases = _build_use_cases()
+    use_cases, _ = _build_use_cases()
     missing_pdf = tmp_path / "missing.pdf"
 
     extraction = use_cases.extract_payload(raw_text=str(missing_pdf), cwd=tmp_path)
@@ -78,3 +99,33 @@ def test_validate_payload_extraction_flags_invalid_pdf_only(tmp_path: Path) -> N
 
     assert validation_error is not None
     assert validation_error.startswith("Invalid PDF reference")
+
+
+def test_run_provider_payload_rejects_invalid_json_response(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_text = "not-json"
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.CLAUDE,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+    assert isinstance(outcome, AnalysisRunError)
+    assert outcome.message.startswith("claude response parsing failed")
+
+
+def test_run_provider_payload_surfaces_provider_error(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_error = AIError(kind=AIErrorKind.AUTH, message="bad key")
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nAnswer", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+    assert isinstance(outcome, AnalysisRunError)
+    assert outcome.message == "gpt API error: bad key"

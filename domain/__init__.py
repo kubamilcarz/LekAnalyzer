@@ -1,7 +1,13 @@
 from domain.confidence import parse_probability, summarize_confidence
 from domain.models import (
+    AIError,
+    AIErrorKind,
+    AIMessage,
+    AIRequest,
+    AIResponse,
     AnalysisRow,
     ConfidenceSummary,
+    MessageRole,
     PayloadExtractionResult,
     Provider,
     SavedRun,
@@ -10,8 +16,14 @@ from domain.models import (
 )
 
 __all__ = [
+    "AIError",
+    "AIErrorKind",
+    "AIMessage",
+    "AIRequest",
+    "AIResponse",
     "AnalysisRow",
     "ConfidenceSummary",
+    "MessageRole",
     "PayloadExtractionResult",
     "Provider",
     "SavedRun",

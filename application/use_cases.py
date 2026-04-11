@@ -2,23 +2,44 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 from pathlib import Path
 from typing import Union
 
 from application.ports import (
-    AnalyzerPort,
+    AIClientPort,
     ClockPort,
     PayloadExtractorPort,
     SavedRunsRepositoryPort,
     UploadStagerPort,
 )
 from domain import (
+    AIMessage,
+    AIRequest,
     AnalysisRow,
+    MessageRole,
     PayloadExtractionResult,
     Provider,
     SavedRun,
     UploadedPDF,
+    parse_probability,
 )
+
+_JSON_ROWS_INSTRUCTION = """\
+You must return only JSON.
+Output schema:
+[
+  {
+    "question": "<question>",
+    "answer": "<single best answer>",
+    "probability": "<0-100%>"
+  }
+]
+Rules:
+- Return a JSON array only. No markdown, no explanations.
+- probability must be a percentage string like "73%".
+- If there are no valid rows, return [].
+""".strip()
 
 
 @dataclass(frozen=True)
@@ -43,13 +64,15 @@ class LekAnalyzerUseCases:
     def __init__(
         self,
         *,
-        analyzer: AnalyzerPort,
+        ai_client: AIClientPort,
+        system_prompt: str,
         payload_extractor: PayloadExtractorPort,
         upload_stager: UploadStagerPort,
         repository: SavedRunsRepositoryPort,
         clock: ClockPort,
     ) -> None:
-        self._analyzer = analyzer
+        self._ai_client = ai_client
+        self._system_prompt = system_prompt.strip()
         self._payload_extractor = payload_extractor
         self._upload_stager = upload_stager
         self._repository = repository
@@ -141,26 +164,34 @@ class LekAnalyzerUseCases:
                 + ", ".join(failure.original_path.name for failure in upload_failures)
             )
 
-        if not text_payload and uploads:
-            notices.append(
-                "PDF handling: staged for provider-side analysis; this mock app does not parse PDF text locally. Using filename placeholders for mock scoring."
-            )
-            placeholder_lines: list[str] = []
-            for upload in uploads:
-                placeholder_lines.extend(
-                    [
-                        f"PDF file: {upload.original_path.name}",
-                        "staged for provider-side analysis",
-                    ]
-                )
-            text_payload = "\n".join(placeholder_lines)
-
-        if not text_payload:
+        if not text_payload and not uploads:
             return AnalysisRunError(
                 message="No analyzable content. Add text payload or provide at least one valid PDF."
             )
 
-        rows = self._analyzer.analyze(raw_text=text_payload, provider=provider)
+        request = _build_ai_request(
+            provider=provider,
+            system_prompt=self._system_prompt,
+            text_payload=text_payload,
+            uploads=uploads,
+        )
+        response, ai_error = self._ai_client.send_messages(request)
+        if ai_error is not None:
+            return AnalysisRunError(message=f"{provider.value} API error: {ai_error.message}")
+        if response is None:
+            return AnalysisRunError(message=f"{provider.value} API returned no response.")
+
+        try:
+            rows = _rows_from_response_text(response.text)
+        except ValueError as exc:
+            return AnalysisRunError(
+                message=f"{provider.value} response parsing failed: {exc}"
+            )
+        if not rows:
+            return AnalysisRunError(
+                message=f"{provider.value} returned no rows. Refine payload and retry."
+            )
+
         csv_path = self._repository.save_rows(provider=provider, rows=rows, base_dir=outputs_dir)
         timestamp = self._clock.now().strftime("%Y-%m-%d %H:%M:%S")
         return AnalysisRunSuccess(
@@ -171,6 +202,102 @@ class LekAnalyzerUseCases:
             requested_uploads=len(pdf_paths),
             notices=notices,
         )
+
+
+def _build_ai_request(
+    *,
+    provider: Provider,
+    system_prompt: str,
+    text_payload: str,
+    uploads: list[UploadedPDF],
+) -> AIRequest:
+    user_text = text_payload.strip()
+    if not user_text:
+        user_text = (
+            "Analyze attached files and output rows following the required JSON schema."
+        )
+
+    merged_system_prompt = "\n\n".join(
+        part for part in [system_prompt, _JSON_ROWS_INSTRUCTION] if part
+    )
+    return AIRequest(
+        provider=provider,
+        system_prompt=merged_system_prompt,
+        messages=[AIMessage(role=MessageRole.USER, text=user_text)],
+        file_paths=[upload.staged_path for upload in uploads],
+    )
+
+
+def _rows_from_response_text(text: str) -> list[AnalysisRow]:
+    payload = _extract_json_payload(text)
+    parsed = json.loads(payload)
+    if isinstance(parsed, dict):
+        rows = parsed.get("rows")
+    else:
+        rows = parsed
+    if not isinstance(rows, list):
+        raise ValueError("expected a JSON array of rows")
+
+    result: list[AnalysisRow] = []
+    for index, item in enumerate(rows, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"row #{index} must be an object")
+        question = str(item.get("question", "") or "").strip()
+        answer = str(item.get("answer", "") or "").strip()
+        probability = _normalize_probability(item.get("probability"))
+        if not question and not answer:
+            continue
+        result.append(AnalysisRow(question=question, answer=answer, probability=probability))
+    return result
+
+
+def _extract_json_payload(raw_text: str) -> str:
+    text = raw_text.strip()
+    if not text:
+        raise ValueError("empty response")
+
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+
+    list_start = text.find("[")
+    list_end = text.rfind("]")
+    if list_start != -1 and list_end != -1 and list_start < list_end:
+        return text[list_start : list_end + 1]
+
+    object_start = text.find("{")
+    object_end = text.rfind("}")
+    if object_start != -1 and object_end != -1 and object_start < object_end:
+        return text[object_start : object_end + 1]
+
+    raise ValueError("response did not contain JSON")
+
+
+def _normalize_probability(value: object) -> str:
+    if isinstance(value, bool):
+        raise ValueError("probability cannot be boolean")
+    if isinstance(value, (int, float)):
+        numeric = int(round(float(value)))
+        if numeric < 0 or numeric > 100:
+            raise ValueError("probability must be in range 0..100")
+        return f"{numeric}%"
+
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("probability is missing")
+    if text.lower() in {"n/a", "na", "unknown"}:
+        return "n/a"
+    if parse_probability(text) is not None:
+        return f"{text.removesuffix('%')}%"
+    if text.isdigit():
+        numeric = int(text)
+        if 0 <= numeric <= 100:
+            return f"{numeric}%"
+    raise ValueError(f"invalid probability value: {text!r}")
 
 
 class SystemClock:

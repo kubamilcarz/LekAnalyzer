@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import base64
+import os
+from pathlib import Path
+from typing import Any
+
+from domain import AIError, AIErrorKind, AIMessage, AIRequest, AIResponse, MessageRole, Provider
+
+_DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
+_DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+_DEFAULT_CLAUDE_MODEL = "claude-3-7-sonnet-latest"
+
+
+def _missing_dependency_error(package: str) -> AIError:
+    return AIError(
+        kind=AIErrorKind.VALIDATION,
+        message=(
+            f"Missing dependency: {package}. Install project dependencies to enable this provider."
+        ),
+    )
+
+
+def _missing_key_error(provider: Provider, key_name: str) -> AIError:
+    return AIError(
+        kind=AIErrorKind.AUTH,
+        message=f"Missing API key for {provider.value}: set environment variable {key_name}.",
+    )
+
+
+def _map_provider_error(exc: Exception) -> AIError:
+    text = str(exc).lower()
+    cls = exc.__class__.__name__.lower()
+    if "rate" in text and "limit" in text:
+        return AIError(kind=AIErrorKind.RATE_LIMIT, message=str(exc))
+    if "rate" in cls and "limit" in cls:
+        return AIError(kind=AIErrorKind.RATE_LIMIT, message=str(exc))
+    if "auth" in text or "api key" in text or "unauthorized" in text:
+        return AIError(kind=AIErrorKind.AUTH, message=str(exc))
+    if "auth" in cls:
+        return AIError(kind=AIErrorKind.AUTH, message=str(exc))
+    if "invalid" in text or "validation" in text:
+        return AIError(kind=AIErrorKind.VALIDATION, message=str(exc))
+    return AIError(kind=AIErrorKind.TRANSPORT, message=str(exc))
+
+
+def _as_nonempty_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = value.strip()
+        return text if text else None
+    return None
+
+
+def _resolve_model(env_name: str, default_value: str) -> str:
+    return (os.getenv(env_name) or default_value).strip()
+
+
+class OpenAIClientAdapter:
+    def __init__(self) -> None:
+        self._api_key_env = "OPENAI_API_KEY"
+        self._model_env = "OPENAI_MODEL"
+
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
+        api_key = (os.getenv(self._api_key_env) or "").strip()
+        if not api_key:
+            return None, _missing_key_error(request.provider, self._api_key_env)
+
+        try:
+            from openai import OpenAI
+        except ImportError:
+            return None, _missing_dependency_error("openai")
+
+        model = _resolve_model(self._model_env, _DEFAULT_OPENAI_MODEL)
+        client = OpenAI(api_key=api_key)
+        try:
+            input_payload = _build_openai_input(request=request, client=client)
+            response = client.responses.create(model=model, input=input_payload)
+            text = _extract_openai_text(response)
+        except Exception as exc:  # pragma: no cover - exercised via adapter integration
+            return None, _map_provider_error(exc)
+
+        if text is None:
+            return None, AIError(
+                kind=AIErrorKind.UNKNOWN,
+                message=f"{request.provider.value} returned empty response text.",
+            )
+        return AIResponse(text=text), None
+
+
+def _build_openai_input(request: AIRequest, client: Any) -> list[dict[str, Any]]:
+    input_payload: list[dict[str, Any]] = []
+    if request.system_prompt.strip():
+        input_payload.append(
+            {
+                "role": "system",
+                "content": [{"type": "input_text", "text": request.system_prompt.strip()}],
+            }
+        )
+
+    for message in request.messages:
+        role = _openai_role(message.role)
+        text = message.text.strip()
+        if not text:
+            continue
+        input_payload.append({"role": role, "content": [{"type": "input_text", "text": text}]})
+
+    file_blocks: list[dict[str, str]] = []
+    for file_path in request.file_paths:
+        if not file_path.exists():
+            continue
+        with file_path.open("rb") as handle:
+            uploaded = client.files.create(file=handle, purpose="user_data")
+        file_id = getattr(uploaded, "id", None)
+        if not file_id:
+            continue
+        file_blocks.append({"type": "input_file", "file_id": str(file_id)})
+
+    if file_blocks:
+        input_payload.append({"role": "user", "content": file_blocks})
+
+    return input_payload
+
+
+def _openai_role(role: MessageRole) -> str:
+    if role is MessageRole.ASSISTANT:
+        return "assistant"
+    if role is MessageRole.SYSTEM:
+        return "system"
+    return "user"
+
+
+def _extract_openai_text(response: Any) -> str | None:
+    direct_text = _as_nonempty_text(getattr(response, "output_text", None))
+    if direct_text is not None:
+        return direct_text
+
+    chunks: list[str] = []
+    output = getattr(response, "output", None) or []
+    for item in output:
+        for content in getattr(item, "content", None) or []:
+            maybe_text = _as_nonempty_text(getattr(content, "text", None))
+            if maybe_text is not None:
+                chunks.append(maybe_text)
+    if not chunks:
+        return None
+    return "\n".join(chunks)
+
+
+class GeminiClientAdapter:
+    def __init__(self) -> None:
+        self._api_key_env = "GEMINI_API_KEY"
+        self._model_env = "GEMINI_MODEL"
+
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
+        api_key = (os.getenv(self._api_key_env) or "").strip()
+        if not api_key:
+            return None, _missing_key_error(request.provider, self._api_key_env)
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            return None, _missing_dependency_error("google-genai")
+
+        model = _resolve_model(self._model_env, _DEFAULT_GEMINI_MODEL)
+        client = genai.Client(api_key=api_key)
+        try:
+            contents: list[Any] = []
+            for message in request.messages:
+                text = message.text.strip()
+                if not text:
+                    continue
+                contents.append(
+                    types.Content(
+                        role=_gemini_role(message.role),
+                        parts=[types.Part(text=text)],
+                    )
+                )
+
+            for file_path in request.file_paths:
+                if file_path.exists():
+                    uploaded = client.files.upload(file=str(file_path))
+                    contents.append(uploaded)
+
+            config = None
+            if request.system_prompt.strip():
+                config = types.GenerateContentConfig(system_instruction=request.system_prompt.strip())
+
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+            text = _extract_gemini_text(response)
+        except Exception as exc:  # pragma: no cover - exercised via adapter integration
+            return None, _map_provider_error(exc)
+
+        if text is None:
+            return None, AIError(
+                kind=AIErrorKind.UNKNOWN,
+                message=f"{request.provider.value} returned empty response text.",
+            )
+        return AIResponse(text=text), None
+
+
+def _gemini_role(role: MessageRole) -> str:
+    if role is MessageRole.ASSISTANT:
+        return "model"
+    return "user"
+
+
+def _extract_gemini_text(response: Any) -> str | None:
+    direct_text = _as_nonempty_text(getattr(response, "text", None))
+    if direct_text is not None:
+        return direct_text
+
+    chunks: list[str] = []
+    candidates = getattr(response, "candidates", None) or []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            maybe_text = _as_nonempty_text(getattr(part, "text", None))
+            if maybe_text is not None:
+                chunks.append(maybe_text)
+    if not chunks:
+        return None
+    return "\n".join(chunks)
+
+
+class ClaudeClientAdapter:
+    def __init__(self) -> None:
+        self._api_key_env = "ANTHROPIC_API_KEY"
+        self._model_env = "CLAUDE_MODEL"
+
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
+        api_key = (os.getenv(self._api_key_env) or "").strip()
+        if not api_key:
+            return None, _missing_key_error(request.provider, self._api_key_env)
+
+        try:
+            from anthropic import Anthropic
+        except ImportError:
+            return None, _missing_dependency_error("anthropic")
+
+        model = _resolve_model(self._model_env, _DEFAULT_CLAUDE_MODEL)
+        client = Anthropic(api_key=api_key)
+        try:
+            messages = _build_claude_messages(request.messages, request.file_paths)
+            response = client.messages.create(
+                model=model,
+                system=request.system_prompt.strip(),
+                max_tokens=2048,
+                messages=messages,
+            )
+            text = _extract_claude_text(response)
+        except Exception as exc:  # pragma: no cover - exercised via adapter integration
+            return None, _map_provider_error(exc)
+
+        if text is None:
+            return None, AIError(
+                kind=AIErrorKind.UNKNOWN,
+                message=f"{request.provider.value} returned empty response text.",
+            )
+        return AIResponse(text=text), None
+
+
+def _build_claude_messages(
+    messages: list[AIMessage], file_paths: list[Path]
+) -> list[dict[str, Any]]:
+    payload: list[dict[str, Any]] = []
+    for message in messages:
+        if message.role is MessageRole.SYSTEM:
+            continue
+        text = message.text.strip()
+        if not text:
+            continue
+        payload.append(
+            {
+                "role": "assistant" if message.role is MessageRole.ASSISTANT else "user",
+                "content": [{"type": "text", "text": text}],
+            }
+        )
+
+    document_blocks: list[dict[str, Any]] = []
+    for path in file_paths:
+        if not path.exists():
+            continue
+        payload_bytes = path.read_bytes()
+        document_blocks.append(
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": base64.b64encode(payload_bytes).decode("utf-8"),
+                },
+            }
+        )
+
+    if document_blocks:
+        if payload and payload[-1]["role"] == "user":
+            payload[-1]["content"].extend(document_blocks)
+        else:
+            payload.append({"role": "user", "content": document_blocks})
+
+    if payload:
+        return payload
+    return [{"role": "user", "content": [{"type": "text", "text": "Analyze the input."}]}]
+
+
+def _extract_claude_text(response: Any) -> str | None:
+    chunks: list[str] = []
+    for item in getattr(response, "content", None) or []:
+        if getattr(item, "type", None) != "text":
+            continue
+        maybe_text = _as_nonempty_text(getattr(item, "text", None))
+        if maybe_text is not None:
+            chunks.append(maybe_text)
+    if not chunks:
+        return None
+    return "\n".join(chunks)
+
+
+class MultiProviderAIClientAdapter:
+    def __init__(self) -> None:
+        self._openai = OpenAIClientAdapter()
+        self._gemini = GeminiClientAdapter()
+        self._claude = ClaudeClientAdapter()
+
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
+        if request.provider is Provider.GPT:
+            response, error = self._openai.send_messages(request)
+        elif request.provider is Provider.GEMINI:
+            response, error = self._gemini.send_messages(request)
+        elif request.provider is Provider.CLAUDE:
+            response, error = self._claude.send_messages(request)
+        else:
+            return None, AIError(
+                kind=AIErrorKind.VALIDATION,
+                message=f"Unsupported provider: {request.provider.value}",
+            )
+
+        if error is not None:
+            return None, error
+
+        if response is None:
+            return None, AIError(
+                kind=AIErrorKind.UNKNOWN,
+                message=f"{request.provider.value} returned empty response.",
+            )
+        return response, None

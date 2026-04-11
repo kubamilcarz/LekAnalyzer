@@ -11,6 +11,20 @@ class Provider(str, Enum):
     GEMINI = "gemini"
 
 
+class MessageRole(str, Enum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class AIErrorKind(str, Enum):
+    AUTH = "auth"
+    RATE_LIMIT = "rate_limit"
+    VALIDATION = "validation"
+    TRANSPORT = "transport"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True)
 class AnalysisRow:
     question: str
@@ -53,3 +67,28 @@ class ConfidenceSummary:
     low: int
     unknown: int
     average: str
+
+
+@dataclass(frozen=True)
+class AIMessage:
+    role: MessageRole
+    text: str
+
+
+@dataclass(frozen=True)
+class AIRequest:
+    provider: Provider
+    system_prompt: str
+    messages: list[AIMessage]
+    file_paths: list[Path]
+
+
+@dataclass(frozen=True)
+class AIResponse:
+    text: str
+
+
+@dataclass(frozen=True)
+class AIError:
+    kind: AIErrorKind
+    message: str

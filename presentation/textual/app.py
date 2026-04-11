@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
@@ -7,10 +9,17 @@ from textual.widgets import Static, TextArea
 
 from application import LekAnalyzerUseCases, SystemClock
 from domain import Provider, SavedRun
-from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter, MockAnalyzerAdapter
+from infrastructure import CsvSavedRunsRepository, LocalProviderInputAdapter, MultiProviderAIClientAdapter
 from presentation.textual.mixins import CommandMixin, ViewMixin
 from presentation.textual.state import AppState
 from presentation.textual.styles import APP_CSS
+
+
+def _load_system_prompt(path: Path = Path("prompts/system_prompt_pl.txt")) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
@@ -31,7 +40,8 @@ class LekAnalyzerApp(CommandMixin, ViewMixin, App[None]):
 
         payload_adapter = LocalProviderInputAdapter()
         self.use_cases = LekAnalyzerUseCases(
-            analyzer=MockAnalyzerAdapter(),
+            ai_client=MultiProviderAIClientAdapter(),
+            system_prompt=_load_system_prompt(),
             payload_extractor=payload_adapter,
             upload_stager=payload_adapter,
             repository=CsvSavedRunsRepository(),

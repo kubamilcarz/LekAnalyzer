@@ -5,10 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lek-analyzer"
 version = "0.1.0"
-description = "UI-only CLI for LEK analysis research workflows"
+description = "Textual CLI for LEK analysis workflows with multiple AI providers"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+  "anthropic>=0.40.0",
+  "google-genai>=1.11.0",
+  "openai>=1.50.0",
   "rich>=13.7.0",
   "textual>=0.76.0",
 ]

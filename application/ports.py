@@ -4,11 +4,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from domain import AnalysisRow, PayloadExtractionResult, Provider, SavedRun, UploadFailure, UploadedPDF
+from domain import (
+    AIError,
+    AIRequest,
+    AIResponse,
+    AnalysisRow,
+    PayloadExtractionResult,
+    Provider,
+    SavedRun,
+    UploadFailure,
+    UploadedPDF,
+)
 
 
-class AnalyzerPort(Protocol):
-    def analyze(self, raw_text: str, provider: Provider) -> list[AnalysisRow]: ...
+class AIClientPort(Protocol):
+    def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]: ...
 
 
 class PayloadExtractorPort(Protocol):
