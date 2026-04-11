@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Static, TextArea
@@ -38,7 +39,9 @@ class ViewMixin:
 
     def _set_hint(self, message: str) -> None:
         self.last_hint = message
-        self.query_one("#status_bar", Static).update(message)
+        self.query_one("#status_bar", Static).update(
+            Text(message, no_wrap=False, overflow="fold")
+        )
 
     def _update_context(self) -> None:
         provider_part = (

@@ -11,9 +11,27 @@ from rich.panel import Panel
 from rich.table import Table as RichTable
 from rich.text import Text
 from rich.tree import Tree
-from textual.widgets import LoadingIndicator
+from textual.widgets import LoadingIndicator, Static
 
 from domain import AnalysisRow, Provider, SavedRun, UploadedPDF, summarize_confidence
+
+
+class FunSpinner(Static):
+    _FRAMES = ["-", "\\", "|", "/"]
+
+    def __init__(self, label: str) -> None:
+        super().__init__("", id="fun_spinner")
+        self._label = label
+        self._index = 0
+
+    def on_mount(self) -> None:
+        self._render_frame()
+        self.set_interval(0.12, self._render_frame)
+
+    def _render_frame(self) -> None:
+        frame = self._FRAMES[self._index % len(self._FRAMES)]
+        self._index += 1
+        self.update(Text(f"{frame} {self._label}", style="bold magenta"))
 
 
 def _format_bytes(size_bytes: int) -> str:
@@ -130,12 +148,14 @@ def processing_renderables(provider: Provider, pdf_count: int) -> list[Renderabl
     label = f"Processing {provider.value} run"
     if pdf_count:
         label += f" with {pdf_count} PDF upload(s)"
+    stage_label = f"Preparing final analysis for {provider.value.upper()}..."
     return [
         Panel(
             Text(label, justify="center", style="bold cyan"),
-            subtitle="Please wait...",
+            subtitle="Brewing a diagnosis-grade answer...",
             border_style="cyan",
         ),
+        FunSpinner(stage_label),
         LoadingIndicator(),
     ]
 

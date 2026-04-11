@@ -22,10 +22,10 @@ Screen {
 }
 
 #status_bar {
-    height: 1;
+    height: 2;
     color: #dbeafe;
     background: #1f2937;
-    content-align: left middle;
+    content-align: left top;
     padding: 0 1;
 }
 
@@ -73,5 +73,10 @@ Screen {
     height: 1fr;
     overflow-y: auto;
     padding: 1 2;
+}
+
+#fun_spinner {
+    height: 1;
+    content-align: center middle;
 }
 """

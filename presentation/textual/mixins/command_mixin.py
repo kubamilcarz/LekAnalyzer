@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from rich.panel import Panel
+from rich.text import Text
+
 from application import AnalysisRunError, AnalysisRunSuccess
 from presentation.textual.commands import GLOBAL_COMMANDS, PROVIDER_COMMANDS
 from presentation.textual.screens import build_saved_command_map
@@ -187,7 +190,8 @@ class CommandMixin:
         self._show_processing_screen(provider=provider, pdf_count=len(extraction.pdf_paths))
         await asyncio.sleep(0.05)
 
-        outcome = self.use_cases.run_provider_payload(
+        outcome = await asyncio.to_thread(
+            self.use_cases.run_provider_payload,
             provider=provider,
             extraction=extraction,
             uploads_dir=Path("uploads"),
@@ -195,6 +199,13 @@ class CommandMixin:
         )
         if isinstance(outcome, AnalysisRunError):
             self._show_provider_screen(provider)
+            self._mount(
+                Panel(
+                    Text(outcome.message, style="bold red"),
+                    title="Error Details",
+                    border_style="red",
+                )
+            )
             self._set_hint(outcome.message)
             return
 
