@@ -45,15 +45,18 @@ Rules:
 - Return a JSON object only. No markdown, no explanations.
 - Top-level key must be exactly: rows.
 - Each row must include exactly: question, answer, probability, reason.
-- question must be copied verbatim, word-for-word from the input question text.
+- question must include only the question stem copied verbatim from input.
+- Do not include answer options (A./B./C./...) in the question field.
 - answer must be copied verbatim from input options and must always be in format: LETTER. Answer.
-- Allowed LETTER values: A, B, C, D.
+- Allowed LETTER values: any single option letter found in input (e.g. A, B, C, D, E, ...).
 - If exact verbatim copy is not possible for question or answer, skip that row.
 - probability must be a JSON number (float allowed) in range 0 to 100.
 - reason must be a short clinical justification written in Polish.
 - If there are no valid rows, return {"rows":[]}.
 """.strip()
-_ANSWER_FIELD_RE = re.compile(r"^[A-D]\.\s.+$")
+_ANSWER_FIELD_RE = re.compile(r"^[A-Za-z]\.\s.+$")
+_OPTION_LINE_RE = re.compile(r"^\s*[A-Za-z]\.\s+")
+_OPTION_INLINE_RE = re.compile(r"\s+[A-Za-z]\.\s+")
 
 
 @dataclass(frozen=True)
@@ -276,14 +279,15 @@ def _looks_like_pdf_reference(line: str) -> bool:
 def _rows_from_structured_response(rows: list[AIResponseRow]) -> list[AnalysisRow]:
     result: list[AnalysisRow] = []
     for index, item in enumerate(rows, start=1):
-        question = str(item.question or "")
+        question = _extract_question_stem(str(item.question or ""))
         answer = str(item.answer or "")
         reason = str(item.reason or "").strip()
         if not question.strip():
             raise ValueError(f"row #{index} question is missing")
         if not _is_letter_answer(answer):
             raise ValueError(
-                f"row #{index} answer must be in format 'LETTER. Answer' with letter A-D"
+                "row #"
+                f"{index} answer must be in format 'LETTER. Answer' with a single option letter"
             )
         if not reason:
             raise ValueError(f"row #{index} reason is missing")
@@ -326,6 +330,29 @@ def _format_probability(value: float) -> str:
 
 def _is_letter_answer(value: str) -> bool:
     return _ANSWER_FIELD_RE.match(value) is not None
+
+
+def _extract_question_stem(value: str) -> str:
+    text = value.rstrip()
+    if not text:
+        return ""
+
+    lines = text.splitlines()
+    stem_lines: list[str] = []
+    for line in lines:
+        if _OPTION_LINE_RE.match(line):
+            break
+        stem_lines.append(line)
+
+    if stem_lines:
+        stem = "\n".join(stem_lines).rstrip()
+    else:
+        stem = text
+
+    inline_match = _OPTION_INLINE_RE.search(stem)
+    if inline_match is not None:
+        stem = stem[: inline_match.start()].rstrip()
+    return stem
 
 
 class SystemClock:

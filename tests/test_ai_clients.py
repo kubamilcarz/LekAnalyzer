@@ -177,14 +177,75 @@ def test_extract_claude_structured_rows_from_tool_use_block() -> None:
         ]
     )
 
-    rows = _extract_claude_structured_rows(response)
+    rows, error = _extract_claude_structured_rows(response)
 
+    assert error is None
     assert rows == [
         AIResponseRow(
             question="Q6",
             answer="B. Option B",
             probability=64.5,
             reason="Anthropic tool rationale",
+        )
+    ]
+
+
+def test_extract_claude_structured_rows_reports_missing_tool() -> None:
+    response = _Obj(content=[_Obj(type="text", text="No tool call")], stop_reason="end_turn")
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert rows is None
+    assert error is not None
+    assert "required tool call" in error
+
+
+def test_extract_claude_structured_rows_reports_invalid_payload() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={"rows": [{"question": "Q", "answer": "bad", "probability": 50, "reason": "x"}]},
+            )
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert rows is None
+    assert error == "required tool call failed schema validation: row #1 answer must be in format 'LETTER. Answer'"
+
+
+def test_extract_claude_structured_rows_normalizes_letter_only_answer_using_question_options() -> None:
+    response = _Obj(
+        content=[
+            _Obj(
+                type="tool_use",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                input={
+                    "rows": [
+                        {
+                            "question": "Q?\nA. Option A\nB. Option B\nE. Option E",
+                            "answer": "e)",
+                            "probability": 81,
+                            "reason": "Rationale",
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+
+    rows, error = _extract_claude_structured_rows(response)
+
+    assert error is None
+    assert rows == [
+        AIResponseRow(
+            question="Q?\nA. Option A\nB. Option B\nE. Option E",
+            answer="E. Option E",
+            probability=81.0,
+            reason="Rationale",
         )
     ]
 
@@ -201,3 +262,26 @@ def test_extract_openai_tool_rows_rejects_answer_without_letter_prefix() -> None
     )
 
     assert _extract_openai_tool_rows(response) is None
+
+
+def test_extract_openai_tool_rows_accepts_answer_with_letter_e() -> None:
+    response = _Obj(
+        output=[
+            _Obj(
+                type="function_call",
+                name=_OPENAI_STRUCTURED_TOOL_NAME,
+                arguments='{"rows":[{"question":"Q8","answer":"E. Option E","probability":73,"reason":"Rationale"}]}',
+            )
+        ]
+    )
+
+    rows = _extract_openai_tool_rows(response)
+
+    assert rows == [
+        AIResponseRow(
+            question="Q8",
+            answer="E. Option E",
+            probability=73.0,
+            reason="Rationale",
+        )
+    ]

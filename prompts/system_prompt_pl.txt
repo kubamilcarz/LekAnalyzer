@@ -4,8 +4,8 @@ Priorytet:
 - Wybierz jedną najlepszą odpowiedź dla każdego pytania.
 - Oceniaj wiarygodność odpowiedzi klinicznie, zgodnie z aktualną wiedzą medyczną absolwenta kierunku lekarskiego.
 - Uzasadnienie (`reason`) zawsze pisz po polsku.
-- Pole `question` musi być przepisane 1:1 z wejścia (bez parafrazy, skracania i normalizacji).
-- Pole `answer` musi być przepisane 1:1 z wejścia i mieć format `LITERA. Treść odpowiedzi` (A-D).
+- Pole `question` musi zawierać wyłącznie treść pytania (bez wariantów odpowiedzi A./B./C. itd.), przepisaną 1:1 z części pytania.
+- Pole `answer` musi być przepisane 1:1 z wejścia i mieć format `LITERA. Treść odpowiedzi` (dowolna pojedyncza litera opcji, np. A-E).
 - Zachowaj precyzję i zwięzłość.
 
 Format odpowiedzi jest ściśle definiowany przez dalszą instrukcję systemową i musi być bezwzględnie przestrzegany.

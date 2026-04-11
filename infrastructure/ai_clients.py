@@ -21,10 +21,15 @@ from domain import (
 _DEFAULT_OPENAI_MODEL = "gpt-5.4-2026-03-05"
 _DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 _DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+_DEFAULT_CLAUDE_MAX_TOKENS = 8192
 _STRUCTURED_TOOL_NAME = "submit_analysis_rows"
 _OPENAI_STRUCTURED_TOOL_NAME = _STRUCTURED_TOOL_NAME
-_ANSWER_FIELD_PATTERN = r"^[A-D]\.\s.+$"
+_ANSWER_FIELD_PATTERN = r"^[A-Za-z]\.\s.+$"
 _ANSWER_FIELD_RE = re.compile(_ANSWER_FIELD_PATTERN)
+_ANSWER_WITH_SEPARATOR_RE = re.compile(r"^\s*([A-Za-z])\s*[\.\):\-]\s*(.+?)\s*$")
+_ANSWER_WITH_SPACE_RE = re.compile(r"^\s*([A-Za-z])\s+(.+?)\s*$")
+_ANSWER_LETTER_ONLY_RE = re.compile(r"^\s*([A-Za-z])\s*[\.\):\-]?\s*$")
+_OPTION_LINE_RE = re.compile(r"^\s*([A-Za-z])\s*[\.\):\-]\s*(.+?)\s*$")
 _STRUCTURED_ROWS_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -106,6 +111,19 @@ def _as_nonempty_text(value: Any) -> str | None:
 
 def _resolve_model(env_name: str, default_value: str) -> str:
     return (os.getenv(env_name) or default_value).strip()
+
+
+def _resolve_max_tokens(env_name: str, default_value: int) -> int:
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return default_value
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default_value
+    if parsed <= 0:
+        return default_value
+    return parsed
 
 
 def _read_api_key(primary: str, *aliases: str) -> str:
@@ -286,28 +304,41 @@ def _parse_json_object(value: Any) -> dict[str, Any] | None:
 
 
 def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
+    rows, _ = _rows_from_payload_with_error(payload)
+    return rows
+
+
+def _rows_from_payload_with_error(payload: Any) -> tuple[list[AIResponseRow] | None, str | None]:
     if isinstance(payload, dict):
         rows_payload = payload.get("rows")
     elif isinstance(payload, list):
         rows_payload = payload
     else:
-        return None
+        return None, "payload must be an object with 'rows' or a rows list"
     if not isinstance(rows_payload, list):
-        return None
+        return None, "payload 'rows' must be a list"
 
     rows: list[AIResponseRow] = []
-    for item in rows_payload:
+    for index, item in enumerate(rows_payload, start=1):
         if not isinstance(item, dict):
-            return None
+            return None, f"row #{index} must be an object"
         question = _required_text_field(item.get("question"))
         answer = _required_text_field(item.get("answer"))
         reason_value = _required_text_field(item.get("reason"))
         if question is None or answer is None or reason_value is None:
-            return None
+            if question is None:
+                return None, f"row #{index} question is missing"
+            if answer is None:
+                return None, f"row #{index} answer is missing"
+            return None, f"row #{index} reason is missing"
         reason = reason_value.strip()
         probability = _parse_probability_number(item.get("probability"))
-        if probability is None or not reason or not _is_letter_answer(answer):
-            return None
+        if probability is None:
+            return None, f"row #{index} probability must be a number in range 0..100"
+        if not reason:
+            return None, f"row #{index} reason is missing"
+        if not _is_letter_answer(answer):
+            return None, f"row #{index} answer must be in format 'LETTER. Answer'"
         rows.append(
             AIResponseRow(
                 question=question,
@@ -316,7 +347,7 @@ def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
                 reason=reason,
             )
         )
-    return rows
+    return rows, None
 
 
 def _required_text_field(value: Any) -> str | None:
@@ -329,6 +360,81 @@ def _required_text_field(value: Any) -> str | None:
 
 def _is_letter_answer(value: str) -> bool:
     return _ANSWER_FIELD_RE.match(value) is not None
+
+
+def _extract_options_from_question(question: str) -> dict[str, str]:
+    options: dict[str, str] = {}
+    for line in question.splitlines():
+        match = _OPTION_LINE_RE.match(line)
+        if match is None:
+            continue
+        letter = match.group(1).upper()
+        text = match.group(2).strip()
+        if text:
+            options[letter] = text
+    return options
+
+
+def _canonicalize_answer(answer: str, options: dict[str, str]) -> str:
+    text = answer.strip()
+    if not text:
+        return answer
+
+    if _is_letter_answer(text):
+        return f"{text[0].upper()}. {text[3:].strip()}"
+
+    match = _ANSWER_WITH_SEPARATOR_RE.match(text)
+    if match is not None:
+        letter = match.group(1).upper()
+        body = match.group(2).strip()
+        if body:
+            return f"{letter}. {body}"
+
+    match = _ANSWER_WITH_SPACE_RE.match(text)
+    if match is not None:
+        letter = match.group(1).upper()
+        body = match.group(2).strip()
+        if body:
+            return f"{letter}. {body}"
+
+    match = _ANSWER_LETTER_ONLY_RE.match(text)
+    if match is not None:
+        letter = match.group(1).upper()
+        option_text = options.get(letter)
+        if option_text:
+            return f"{letter}. {option_text}"
+
+    normalized_answer_text = " ".join(text.casefold().split())
+    if normalized_answer_text:
+        for letter, option_text in options.items():
+            normalized_option_text = " ".join(option_text.casefold().split())
+            if normalized_answer_text == normalized_option_text:
+                return f"{letter}. {option_text}"
+
+    return answer
+
+
+def _normalize_claude_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    rows_payload = payload.get("rows")
+    if not isinstance(rows_payload, list):
+        return payload
+
+    normalized_rows: list[Any] = []
+    for item in rows_payload:
+        if not isinstance(item, dict):
+            normalized_rows.append(item)
+            continue
+        normalized_item = dict(item)
+        question = normalized_item.get("question")
+        answer = normalized_item.get("answer")
+        if isinstance(question, str) and isinstance(answer, str):
+            options = _extract_options_from_question(question)
+            normalized_item["answer"] = _canonicalize_answer(answer, options)
+        normalized_rows.append(normalized_item)
+
+    normalized_payload = dict(payload)
+    normalized_payload["rows"] = normalized_rows
+    return normalized_payload
 
 
 def _parse_probability_number(value: Any) -> float | None:
@@ -488,6 +594,7 @@ class ClaudeClientAdapter:
         self._api_key_env = "ANTHROPIC_API_KEY"
         self._api_key_alias_env = "CLAUDE_API_KEY"
         self._model_env = "CLAUDE_MODEL"
+        self._max_tokens_env = "CLAUDE_MAX_TOKENS"
 
     def send_messages(self, request: AIRequest) -> tuple[AIResponse | None, AIError | None]:
         api_key = _read_api_key(self._api_key_env, self._api_key_alias_env)
@@ -500,13 +607,14 @@ class ClaudeClientAdapter:
             return None, _missing_dependency_error("anthropic")
 
         model = _resolve_model(self._model_env, _DEFAULT_CLAUDE_MODEL)
+        max_tokens = _resolve_max_tokens(self._max_tokens_env, _DEFAULT_CLAUDE_MAX_TOKENS)
         client = Anthropic(api_key=api_key)
         try:
             messages = _build_claude_messages(request.messages, request.file_paths)
             response = client.messages.create(
                 model=model,
                 system=request.system_prompt.strip(),
-                max_tokens=2048,
+                max_tokens=max_tokens,
                 messages=messages,
                 tools=[_ANTHROPIC_STRUCTURED_TOOL],
                 tool_choice={
@@ -515,15 +623,20 @@ class ClaudeClientAdapter:
                     "disable_parallel_tool_use": True,
                 },
             )
-            structured_rows = _extract_claude_structured_rows(response)
+            structured_rows, parse_error = _extract_claude_structured_rows(response)
             text = _extract_claude_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
         if structured_rows is None:
+            stop_reason = _as_nonempty_text(_read_field(response, "stop_reason")) or "unknown"
+            details = parse_error or "unknown parsing error"
             return None, AIError(
                 kind=AIErrorKind.VALIDATION,
-                message=f"{request.provider.value} did not return structured tool rows.",
+                message=(
+                    f"{request.provider.value} did not return structured tool rows: "
+                    f"{details} (stop_reason={stop_reason})."
+                ),
             )
         return AIResponse(text=text or "", rows=structured_rows), None
 
@@ -585,12 +698,26 @@ def _extract_claude_text(response: Any) -> str | None:
     return "\n".join(chunks)
 
 
-def _extract_claude_structured_rows(response: Any) -> list[AIResponseRow] | None:
+def _extract_claude_structured_rows(response: Any) -> tuple[list[AIResponseRow] | None, str | None]:
+    saw_target_tool = False
     for item in _as_sequence(_read_field(response, "content")):
-        rows = _extract_rows_from_tool_call(item)
-        if rows is not None:
-            return rows
-    return None
+        if _tool_name(item) != _STRUCTURED_TOOL_NAME:
+            continue
+        saw_target_tool = True
+        arguments = _tool_arguments(item)
+        payload = _parse_json_object(arguments)
+        if payload is None:
+            return None, "required tool call returned non-JSON-object arguments"
+        normalized_payload = _normalize_claude_payload(payload)
+        rows, row_error = _rows_from_payload_with_error(normalized_payload)
+        if rows is None:
+            detail = row_error or "unknown validation error"
+            return None, f"required tool call failed schema validation: {detail}"
+        return rows, None
+
+    if saw_target_tool:
+        return None, "required tool call was present but could not be parsed"
+    return None, f"required tool call '{_STRUCTURED_TOOL_NAME}' not found in response"
 
 
 class MultiProviderAIClientAdapter:

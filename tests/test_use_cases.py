@@ -114,7 +114,7 @@ def test_run_provider_payload_uses_strict_json_contract_without_uploads(tmp_path
     assert "System prompt" in prompt
     assert '"reason"' in prompt
     assert 'Top-level key must be exactly: rows.' in prompt
-    assert "question must be copied verbatim" in prompt
+    assert "question must include only the question stem" in prompt
     assert "answer must be copied verbatim" in prompt
     assert "probability must be a JSON number" in prompt
     assert "Attachment prompt" not in prompt
@@ -144,6 +144,29 @@ def test_run_provider_payload_prefers_structured_rows_when_present(tmp_path: Pat
     assert outcome.rows[0].question == "Structured question"
     assert outcome.rows[0].probability == "87.5%"
     assert outcome.rows[0].reason == "Structured rationale."
+
+
+def test_run_provider_payload_strips_options_from_question_field(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_rows = [
+        AIResponseRow(
+            question="Q?\nA. Option A\nB. Option B\nC. Option C",
+            answer="B. Option B",
+            probability=66.0,
+            reason="Rationale",
+        )
+    ]
+
+    extraction = use_cases.extract_payload(raw_text="Q?\nA. Option A\nB. Option B", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert outcome.rows[0].question == "Q?"
 
 
 def test_run_provider_payload_rejects_missing_reason(tmp_path: Path) -> None:
@@ -219,8 +242,31 @@ def test_run_provider_payload_rejects_answer_without_letter_prefix(tmp_path: Pat
     assert isinstance(outcome, AnalysisRunError)
     assert (
         outcome.message
-        == "gpt response parsing failed: row #1 answer must be in format 'LETTER. Answer' with letter A-D"
+        == "gpt response parsing failed: row #1 answer must be in format 'LETTER. Answer' with a single option letter"
     )
+
+
+def test_run_provider_payload_accepts_answer_with_letter_e(tmp_path: Path) -> None:
+    use_cases, client = _build_use_cases()
+    client.next_response_rows = [
+        AIResponseRow(
+            question="Question 1",
+            answer="E. Option E",
+            probability=77.0,
+            reason="Reason",
+        )
+    ]
+
+    extraction = use_cases.extract_payload(raw_text="Question?\nE. Option E", cwd=tmp_path)
+    outcome = use_cases.run_provider_payload(
+        provider=Provider.GPT,
+        extraction=extraction,
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+    )
+
+    assert isinstance(outcome, AnalysisRunSuccess)
+    assert outcome.rows[0].answer == "E. Option E"
 
 
 def test_run_provider_payload_surfaces_provider_error(tmp_path: Path) -> None:
