@@ -17,35 +17,55 @@ from domain import (
     Provider,
 )
 
-_DEFAULT_OPENAI_MODEL = "gpt-5.4-pro-2026-03-05"
-_DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-_DEFAULT_CLAUDE_MODEL = "claude-3-7-sonnet-latest"
+_DEFAULT_OPENAI_MODEL = "gpt-5.4-2026-03-05"
+_DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
+_DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
 _OPENAI_STRUCTURED_TOOL_NAME = "submit_analysis_rows"
+_STRUCTURED_ROWS_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "rows": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "probability": {"type": "number"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["question", "answer", "probability", "reason"],
+            },
+        }
+    },
+    "required": ["rows"],
+}
+_GEMINI_STRUCTURED_ROWS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rows": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "probability": {"type": "number"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["question", "answer", "probability", "reason"],
+            },
+        }
+    },
+    "required": ["rows"],
+}
 _OPENAI_STRUCTURED_TOOL = {
     "type": "function",
     "name": _OPENAI_STRUCTURED_TOOL_NAME,
     "description": "Return extracted LEK analysis rows in strict structured format.",
-    "parameters": {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "rows": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "question": {"type": "string"},
-                        "answer": {"type": "string"},
-                        "probability": {"type": "number"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["question", "answer", "probability", "reason"],
-                },
-            }
-        },
-        "required": ["rows"],
-    },
+    "parameters": _STRUCTURED_ROWS_SCHEMA,
     "strict": True,
 }
 
@@ -219,28 +239,7 @@ def _extract_rows_from_tool_call(candidate: Any) -> list[AIResponseRow] | None:
     payload = _parse_json_object(arguments)
     if payload is None:
         return None
-    rows_payload = payload.get("rows")
-    if not isinstance(rows_payload, list):
-        return None
-    rows: list[AIResponseRow] = []
-    for item in rows_payload:
-        if not isinstance(item, dict):
-            return None
-        question = str(item.get("question", "") or "").strip()
-        answer = str(item.get("answer", "") or "").strip()
-        reason = str(item.get("reason", "") or "").strip()
-        probability = _parse_probability_number(item.get("probability"))
-        if not reason or probability is None:
-            return None
-        rows.append(
-            AIResponseRow(
-                question=question,
-                answer=answer,
-                probability=probability,
-                reason=reason,
-            )
-        )
-    return rows
+    return _rows_from_payload(payload)
 
 
 def _tool_name(candidate: Any) -> str:
@@ -281,6 +280,70 @@ def _parse_json_object(value: Any) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         return None
     return parsed
+
+
+def _parse_json_value(value: Any) -> Any | None:
+    if isinstance(value, (dict, list)):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    for open_char, close_char in [("[", "]"), ("{", "}")]:
+        start = text.find(open_char)
+        end = text.rfind(close_char)
+        if start == -1 or end == -1 or start >= end:
+            continue
+        fragment = text[start : end + 1]
+        try:
+            return json.loads(fragment)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _rows_from_payload(payload: Any) -> list[AIResponseRow] | None:
+    if isinstance(payload, dict):
+        rows_payload = payload.get("rows")
+    elif isinstance(payload, list):
+        rows_payload = payload
+    else:
+        return None
+    if not isinstance(rows_payload, list):
+        return None
+
+    rows: list[AIResponseRow] = []
+    for item in rows_payload:
+        if not isinstance(item, dict):
+            return None
+        question = str(item.get("question", "") or "").strip()
+        answer = str(item.get("answer", "") or "").strip()
+        reason = str(item.get("reason", "") or "").strip()
+        probability = _parse_probability_number(item.get("probability"))
+        if probability is None or not reason:
+            return None
+        rows.append(
+            AIResponseRow(
+                question=question,
+                answer=answer,
+                probability=probability,
+                reason=reason,
+            )
+        )
+    return rows
 
 
 def _parse_probability_number(value: Any) -> float | None:
@@ -351,25 +414,30 @@ class GeminiClientAdapter:
                     uploaded = client.files.upload(file=str(file_path))
                     contents.append(uploaded)
 
-            config = None
+            config_kwargs: dict[str, Any] = {
+                "response_mime_type": "application/json",
+                "response_schema": _GEMINI_STRUCTURED_ROWS_SCHEMA,
+            }
             if request.system_prompt.strip():
-                config = types.GenerateContentConfig(system_instruction=request.system_prompt.strip())
+                config_kwargs["system_instruction"] = request.system_prompt.strip()
+            config = types.GenerateContentConfig(**config_kwargs)
 
             response = client.models.generate_content(
                 model=model,
                 contents=contents,
                 config=config,
             )
+            structured_rows = _extract_gemini_structured_rows(response)
             text = _extract_gemini_text(response)
         except Exception as exc:  # pragma: no cover - exercised via adapter integration
             return None, _map_provider_error(exc)
 
-        if text is None:
+        if structured_rows is None and text is None:
             return None, AIError(
                 kind=AIErrorKind.UNKNOWN,
                 message=f"{request.provider.value} returned empty response text.",
             )
-        return AIResponse(text=text), None
+        return AIResponse(text=text or "", rows=structured_rows), None
 
 
 def _gemini_role(role: MessageRole) -> str:
@@ -394,6 +462,31 @@ def _extract_gemini_text(response: Any) -> str | None:
     if not chunks:
         return None
     return "\n".join(chunks)
+
+
+def _extract_gemini_structured_rows(response: Any) -> list[AIResponseRow] | None:
+    parsed = _parse_json_value(_read_field(response, "parsed"))
+    rows = _rows_from_payload(parsed)
+    if rows is not None:
+        return rows
+
+    direct_text = _as_nonempty_text(_read_field(response, "text"))
+    parsed_from_text = _parse_json_value(direct_text)
+    rows = _rows_from_payload(parsed_from_text)
+    if rows is not None:
+        return rows
+
+    candidates = _as_sequence(_read_field(response, "candidates"))
+    for candidate in candidates:
+        content = _read_field(candidate, "content")
+        parts = _as_sequence(_read_field(content, "parts"))
+        for part in parts:
+            part_text = _as_nonempty_text(_read_field(part, "text"))
+            parsed_part = _parse_json_value(part_text)
+            rows = _rows_from_payload(parsed_part)
+            if rows is not None:
+                return rows
+    return None
 
 
 class ClaudeClientAdapter:

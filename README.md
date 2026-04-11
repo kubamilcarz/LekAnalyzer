@@ -37,9 +37,9 @@ The app auto-loads `./.env` on startup.
 - `GEMINI_API_KEY`
 - `ANTHROPIC_API_KEY` (preferred) or `CLAUDE_API_KEY` (supported alias)
 - Optional model overrides:
-  - `OPENAI_MODEL` (default: `gpt-4.1-mini`)
-  - `GEMINI_MODEL` (default: `gemini-2.5-flash`)
-  - `CLAUDE_MODEL` (default: `claude-3-7-sonnet-latest`)
+  - `OPENAI_MODEL` (default: `gpt-5-4-2026-03-05`)
+  - `GEMINI_MODEL` (default: `gemini-3-flash-preview`)
+  - `CLAUDE_MODEL` (default: `claude-sonnet-4-6`)
 
 Example `.env`:
 

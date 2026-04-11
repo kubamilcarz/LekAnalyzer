@@ -42,7 +42,7 @@ Rules:
 - Return a JSON array only. No markdown, no explanations.
 - Each row must include exactly: question, answer, probability, reason.
 - probability must be a JSON number (float allowed) in range 0 to 100.
-- reason must be a short clinical justification.
+- reason must be a short clinical justification written in Polish.
 - If there are no valid rows, return [].
 """.strip()
 

@@ -4,6 +4,6 @@ Zasady pracy z załącznikami:
 - Wyodrębnij pytania i możliwe odpowiedzi z dokumentu.
 - Rozwiąż każde pytanie jak na LEK, wybierając jedną najlepszą odpowiedź.
 - Jeśli w załączniku są niejednoznaczności, uzupełnij je ostrożnym wnioskowaniem klinicznym absolwenta kierunku lekarskiego.
-- Nie cytuj pełnych fragmentów dokumentu; podaj krótkie uzasadnienie medyczne w polu `reason`.
+- Nie cytuj pełnych fragmentów dokumentu; podaj krótkie uzasadnienie medyczne w polu `reason`, zawsze po polsku.
 
 Niezależnie od zawartości załączników, zwróć wyłącznie wymagany JSON zgodny ze schematem systemowym.
